@@ -13,6 +13,20 @@ its assigned copy through TikViral. The original app is still running inside
 BlackBox, so the shortcut does not create a separate Android security sandbox
 or change the guest app's package identity.
 
+System app details also offer a separate **Installable APK copy** action. It
+rebuilds the installed base and split APKs with a new package name, signs them
+with TikViral's persistent local key, and hands them to Android's package
+installer. Android installs the result as a regular app with its own Android
+app data. It does not use the virtual-clone proxy, device, or location controls.
+The same manifest and signing path handles both TikTok package IDs:
+`com.ss.android.ugc.trill` and `com.zhiliaoapp.musically`.
+
+The APK copy is signed by TikViral rather than the original publisher. Apps that
+check the publisher certificate, package identity, Play Integrity, or other
+server-side signals or hard-coded package values may refuse some features or
+sign-in. Existing BlackBox copies and their shortcuts remain on their original
+path and are not modified.
+
 NekoBox for Android is integrated as the third tab. It opens NekoBox's native
 profile manager and proxy controls inside the Clony app.
 
@@ -21,6 +35,10 @@ profile manager and proxy controls inside the Clony app.
 - TikViral supports up to 10 virtual copies per source app. Home-screen shortcuts
   use the source app's icon and a numbered name. Older copies may still have
   the generic companion launcher installed by previous versions.
+- Installable APK copies are separately managed by Android and can be removed
+  from Android's app settings. They are signed with TikViral's key; an updated
+  source app does not automatically update an installed APK copy. Up to 10 are
+  allowed per source app.
 - The runtime imports the installed base APK and split APKs. App compatibility
   still depends on the package format and the runtime's Android API support.
 - App compatibility depends on the runtime's Android API and app-specific

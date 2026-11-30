@@ -39,6 +39,11 @@ The vendored annotation processor uses AutoService and JavaPoet. Their
 respective artifacts carry their own license and notice terms; consult the
 resolved dependency metadata before redistributing a release build.
 
+Installable APK cloning uses [ARSCLib](https://github.com/REAndroid/ARSCLib),
+licensed under Apache-2.0, to edit binary Android manifests, and Android's
+`apksig` library, licensed under Apache-2.0, to sign rebuilt APKs. Their
+upstream license texts are available in their source repositories.
+
 ## Mock GPS city coordinates
 
 Clony bundles a selection of city names and coordinates from the

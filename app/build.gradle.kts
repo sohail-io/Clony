@@ -109,6 +109,8 @@ dependencies {
     implementation(project(":Bcore"))
     implementation(project(":proxy-engine"))
     implementation("androidx.webkit:webkit:1.14.0")
+    implementation("io.github.reandroid:ARSCLib:1.4.0")
+    implementation("com.android.tools.build:apksig:9.4.0")
     implementation(files(rootProject.file("proxy-engine/libs/nekobox-1.4.2-country-overlay.aar")))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
