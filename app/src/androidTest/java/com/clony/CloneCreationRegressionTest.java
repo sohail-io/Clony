@@ -18,7 +18,17 @@ import static org.junit.Assert.*;
 public class CloneCreationRegressionTest {
     @Test public void additionalCopyPreservesSharedPackageFiles() {
         BlackBoxCore runtime = BlackBoxCore.get();
-        String pkg = "com.zhiliaoapp.musically";
+        boolean tested = false;
+        for (String pkg : new String[]{"com.zhiliaoapp.musically", "com.ss.android.ugc.trill"}) {
+            if (BEnvironment.getBaseApkDir(pkg).isFile()) {
+                checkAdditionalCopy(runtime, pkg);
+                tested = true;
+            }
+        }
+        assertTrue("Existing TikTok clone required", tested);
+    }
+
+    private void checkAdditionalCopy(BlackBoxCore runtime, String pkg) {
         File apk = BEnvironment.getBaseApkDir(pkg);
         assertTrue("Existing TikTok clone required", apk.isFile());
         long modified = apk.lastModified();

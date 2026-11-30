@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.core;
 
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.utils.CrashMonitor;
 import top.niunaijun.blackbox.utils.Slog;
 
@@ -28,6 +29,13 @@ public final class CrashHandler implements Thread.UncaughtExceptionHandler {
         try {
             try {
                 CrashMonitor.handleCrash("JavaException", thread, error);
+                if (isVirtualGuestProcess()) {
+                    Slog.e("CrashHandler", "Terminating crashed virtual app without invoking host handler",
+                            error);
+                    android.os.Process.killProcess(android.os.Process.myPid());
+                    System.exit(10);
+                    return;
+                }
                 Thread.UncaughtExceptionHandler observer = BlackBoxCore.get().getExceptionHandler();
                 if (observer != null && observer != this && observer != previous) observer.uncaughtException(thread, error);
             } catch (Throwable recordingError) {
@@ -41,6 +49,14 @@ public final class CrashHandler implements Thread.UncaughtExceptionHandler {
             }
         } finally {
             handling.remove();
+        }
+    }
+
+    private static boolean isVirtualGuestProcess() {
+        try {
+            return BActivityThread.getAppConfig() != null;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 }

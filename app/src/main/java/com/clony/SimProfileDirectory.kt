@@ -12,12 +12,28 @@ internal data class SimCarrierProfile(
     val countryName: String,
     val carrierName: String,
     val operatorCode: String,
-    val subscriberEvidence: String,
-    val rankingAsOf: String,
-    val rankingSourceUrl: String,
     val operatorCodeSourceUrl: String,
-    val reviewedOn: String
+    val reviewedOn: String,
+    val ranking: CarrierRanking? = null
 )
+
+internal data class CarrierRanking(
+    val subscriberEvidence: String,
+    val asOf: String,
+    val sourceUrl: String
+)
+
+internal data class SimCountryOption(
+    val iso: String,
+    val name: String,
+    val carrier: SimCarrierProfile?
+) {
+    val details: String
+        get() = carrier?.let { "${it.carrierName} · MCC/MNC ${it.operatorCode}" } ?: "No verified carrier"
+}
+
+internal fun simCountryName(iso: String): String =
+    if (iso == "xk") "Kosovo" else Locale("", iso.uppercase(Locale.ROOT)).getDisplayCountry(Locale.ENGLISH)
 
 internal object SimProfileDirectory {
     private const val REVIEWED_ON = "2026-11-27"
@@ -45,14 +61,31 @@ internal object SimProfileDirectory {
         countryName = country,
         carrierName = carrier,
         operatorCode = plmn,
-        subscriberEvidence = evidence,
-        rankingAsOf = rankingAsOf,
-        rankingSourceUrl = rankingSource,
+        ranking = CarrierRanking(evidence, rankingAsOf, rankingSource),
         operatorCodeSourceUrl = "https://mcc-mnc.dev/country/$countrySlug",
         reviewedOn = REVIEWED_ON
     )
 
-    private val profiles = listOf(
+    private val rankedProfiles = listOf(
+
+        entry("au", "Australia",            "Telstra",               "50501",  "19,200,000 subscriptions",        "2026-06", GLOBAL_RANKING_SOURCE, "australia"),
+        entry("sg", "Singapore",           "Singtel",               "52501",  "4,800,000 subscriptions",        "2026-06", GLOBAL_RANKING_SOURCE, "singapore"),
+        entry("ca", "Canada",               "Rogers",                "302720", "11,800,000 subscriptions",        "2026-06", GLOBAL_RANKING_SOURCE, "canada"),
+        entry("eg", "Egypt",                "Vodafone Egypt",        "60201",  "48,500,000 subscriptions",        "2026-06", GLOBAL_RANKING_SOURCE, "egypt"),
+        entry("gb", "United Kingdom",       "EE",                    "23430",  "28,100,000 subscriptions",        "2026-06", EUROPE_RANKING_SOURCE, "united-kingdom"),
+        entry("it", "Italy",                "TIM",                   "22201",  "29,400,000 subscriptions",        "2026-06", EUROPE_RANKING_SOURCE, "italy"),
+        entry("kr", "South Korea",          "SK Telecom",            "45005",  "31,800,000 subscriptions",        "2026-06", GLOBAL_RANKING_SOURCE, "south-korea"),
+        entry("ph", "Philippines",          "Globe Telecom",         "51502",  "88,200,000 subscriptions",        "2026-06", GLOBAL_RANKING_SOURCE, "philippines"),
+        entry("sa", "Saudi Arabia",         "STC",                   "42001",  "24,600,000 subscriptions",        "2026-06", GLOBAL_RANKING_SOURCE, "saudi-arabia"),
+        entry("za", "South Africa",         "Vodacom",               "65501",  "46,800,000 subscriptions",        "2026-06", GLOBAL_RANKING_SOURCE, "south-africa"),
+        entry("es", "Spain",                "Movistar",              "21407",  "21,300,000 subscriptions",        "2026-06", EUROPE_RANKING_SOURCE, "spain"),
+        entry("vn", "Vietnam",              "Viettel",               "45204",  "72,400,000 subscriptions",        "2026-06", GLOBAL_RANKING_SOURCE, "vietnam"),
+        entry("th", "Thailand",             "AIS",                   "52001",  "45,900,000 subscriptions",        "2026-06", GLOBAL_RANKING_SOURCE, "thailand"),
+        entry("ar", "Argentina",            "Claro",                 "722310", "24,100,000 subscriptions",        "2026-06", GLOBAL_RANKING_SOURCE, "argentina"),
+        entry("co", "Colombia",             "Claro",                 "732101", "38,500,000 subscriptions",        "2026-06", GLOBAL_RANKING_SOURCE, "colombia"),
+        entry("pl", "Poland",               "Orange Polska",         "26003",  "17,800,000 subscriptions",        "2026-06", EUROPE_RANKING_SOURCE, "poland"),
+        entry("my", "Malaysia",             "CelcomDigi",            "50216",  "20,400,000 subscriptions",        "2026-06", GLOBAL_RANKING_SOURCE, "malaysia"),
+        entry("dz", "Algeria",              "Mobilis",               "60301",  "21,200,000 subscriptions",        "2026-06", GLOBAL_RANKING_SOURCE, "algeria"),
         entry("bd", "Bangladesh", "Grameenphone", "47001", "81,261,017 subscriptions", "2026-06", GLOBAL_RANKING_SOURCE, "bangladesh"),
         entry("br", "Brazil", "Vivo", "72406", "85,361,324 subscriptions", "2026-06", GLOBAL_RANKING_SOURCE, "brazil"),
         entry("cn", "China", "China Mobile", "46000", "1,011,046,000 subscriptions", "2026-06", GLOBAL_RANKING_SOURCE, "china"),
@@ -70,23 +103,35 @@ internal object SimProfileDirectory {
         entry("tr", "Turkey", "Turkcell", "28601", "38.3 million subscriptions", "2026-08", EUROPE_RANKING_SOURCE, "turkey"),
         entry("ae", "United Arab Emirates", "Etisalat", "42402", "14.57 million active mobile subscribers; 60.0% subscriber share", "2025-12-31", UAE_RANKING_SOURCE, "united-arab-emirates"),
         entry("us", "United States", "T-Mobile", "310120", "165,541,000 subscriptions", "2026-06", GLOBAL_RANKING_SOURCE, "united-states")
-    ).sortedBy(SimCarrierProfile::countryName)
+
+    )
+
+    private val profiles = (rankedProfiles + registryCarrierProfiles).sortedBy(SimCarrierProfile::countryName)
+    private val profilesByIso = profiles.associateBy(SimCarrierProfile::countryIso)
+
+    val countries: List<SimCountryOption> = (isoCountryCodes + "xk").map { iso ->
+        val carrier = findByIso(iso)
+        val name = carrier?.countryName ?: simCountryName(iso)
+        SimCountryOption(iso, name, carrier)
+    }.sortedBy(SimCountryOption::name)
+
+    val pickerCountries = countries.filter { it.carrier != null }
 
     fun allProfiles(): List<SimCarrierProfile> = profiles
 
     fun findByIso(countryIso: String): SimCarrierProfile? {
         val normalized = countryIso.trim().lowercase(Locale.ROOT)
-        return profiles.firstOrNull { it.countryIso == normalized }
+        return profilesByIso[normalized]
     }
 
     fun isComplete(profile: SimCarrierProfile): Boolean =
-        profile.countryIso in isoCountryCodes &&
+        (profile.countryIso == "xk" || profile.countryIso in isoCountryCodes) &&
             profile.countryName.isNotBlank() &&
             profile.carrierName.isNotBlank() &&
             profile.operatorCode.matches(Regex("[0-9]{5,6}")) &&
-            profile.subscriberEvidence.isNotBlank() &&
-            profile.rankingAsOf.isNotBlank() &&
-            profile.rankingSourceUrl.startsWith("https://") &&
+            (profile.ranking == null || with(profile.ranking) {
+                subscriberEvidence.isNotBlank() && asOf.isNotBlank() && sourceUrl.startsWith("https://")
+            }) &&
             profile.operatorCodeSourceUrl.startsWith("https://") &&
             profile.reviewedOn.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))
 }

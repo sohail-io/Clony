@@ -661,6 +661,12 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         stopPackageProcesses(packageName, userId);
     }
 
+    @Override
+    public boolean stopProcessesForRestart(String packageName, int userId) {
+        // Keep the task so the browser can restore its saved tabs on relaunch.
+        return BProcessManagerService.get().killPackageAsUser(packageName, userId);
+    }
+
     private boolean stopPackageProcesses(String packageName, int userId) {
         BActivityManagerService.get().finishPackageActivities(packageName, userId);
         return BProcessManagerService.get().killPackageAsUser(packageName, userId);

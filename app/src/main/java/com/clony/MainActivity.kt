@@ -53,6 +53,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -209,8 +210,8 @@ private fun ProxyEntity.toCloneProxyConfig(): CloneProxyConfig {
     return CloneProxyConfig(proxyType, endpoint.host, endpoint.port, username, password)
 }
 
-private fun CloneProxyConfig.matches(other: CloneProxyConfig): Boolean =
-    type == other.type && host == other.host && port == other.port &&
+private fun CloneProxyConfig.sameProxyEndpoint(other: CloneProxyConfig): Boolean =
+    host == other.host && port == other.port &&
         username == other.username && password == other.password
 
 private fun packageNameDrafts(
@@ -344,6 +345,7 @@ class MainActivity : ComponentActivity() {
                     onRetry = ::retryClone,
                     onRefresh = ::refreshApps,
                     onOpenClone = ::openClone,
+                    onRestartClone = ::restartClone,
                     onCreateCopies = ::createCopies,
                     onInstallIntoContainer = ::installIntoContainer,
                     onSaveBuildPropsTemplate = ::saveBuildPropsTemplate,
@@ -614,6 +616,29 @@ class MainActivity : ComponentActivity() {
             Log.i(TRACE_TAG, "clone_open stage=start_activity_accepted package=" + tile.packageName + " userId=" + userId)
         }.onFailure {
             Log.e(TRACE_TAG, "clone_open stage=start_activity_failed package=" + tile.packageName + " userId=" + userId, it)
+        }
+    }
+
+    private fun restartClone(tile: AppTile) {
+        val userId = tile.virtualUserId ?: return
+        if (busyPackageState.value != null) return
+        showProgress(tile.packageName, "Restarting ${tile.displayName}…")
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    check(BlackBoxCore.getBPackageManager().stopProcessesForRestart(tile.packageName, userId)) {
+                        "Copy processes did not stop"
+                    }
+                }
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                Log.e(TRACE_TAG, "Could not restart ${tile.packageName} for user $userId", error)
+                showError("Couldn't restart ${tile.displayName}.", null)
+                return@launch
+            }
+            messageState.value = null
+            busyPackageState.value = null
+            openClone(tile)
         }
     }
 
@@ -1068,25 +1093,31 @@ class MainActivity : ComponentActivity() {
         showProgress(
             tile.packageName,
             if (profile == null) "Removing proxy from ${tile.displayName}…"
-            else "Testing proxy for ${tile.displayName}…"
+            else "Comparing SOCKS5 and HTTP CONNECT for ${tile.displayName}…"
         )
         var proxyCheckFailed = false
         lifecycleScope.launch {
             try {
-                val (config, proxyWarning) = withContext(Dispatchers.IO) {
+                val (config, testSummary) = withContext(Dispatchers.IO) {
                     val savedProfile = profile?.let { selected ->
                         SagerDatabase.proxyDao.getById(selected.id)
                             ?: error("That saved proxy profile was removed. Refresh the Proxies tab and try again.")
                     }
-                    val selectedConfig = savedProfile?.toCloneProxyConfig() ?: CloneProxyConfig.parse(0, "")
-                    val warning = if (savedProfile != null) {
+                    val test = savedProfile?.let {
+                        val config = it.toCloneProxyConfig()
                         proxyCheckFailed = true
-                        probeCloneProxy(selectedConfig)
-                            .also { proxyCheckFailed = false }
-                    } else {
-                        null
+                        compareCloneProxyProtocols(config).also { proxyCheckFailed = false }
                     }
+                    val selectedConfig = test?.config ?: CloneProxyConfig.parse(0, "")
                     val previousProxy = CloneProxyStore.read(this@MainActivity, tile.packageName, userId)
+                    // A transport change on the same endpoint preserves this copy's region and GPS.
+                    if (previousProxy.type != 0 && selectedConfig.type != 0 &&
+                        previousProxy.sameProxyEndpoint(selectedConfig)
+                    ) {
+                        CloneProxyStore.save(this@MainActivity, tile.packageName, userId, selectedConfig)
+                        BlackBoxCore.get().stopPackage(tile.packageName, userId)
+                        return@withContext selectedConfig to test?.summary
+                    }
                     val previousNetwork = CloneNetworkIdentityStore.read(
                         this@MainActivity, tile.packageName, userId
                     )
@@ -1127,7 +1158,7 @@ class MainActivity : ComponentActivity() {
                     }
                     applySpoofLocation(tile.packageName, userId, defaultLocation)
                     BlackBoxCore.get().stopPackage(tile.packageName, userId)
-                    selectedConfig to warning
+                    selectedConfig to test?.summary
                 }
                 showInfo(
                     if (config.type == 0) {
@@ -1135,8 +1166,7 @@ class MainActivity : ComponentActivity() {
                     } else {
                         val profileName = profile?.let { runCatching { it.displayName() }.getOrNull() }
                             ?.takeIf(String::isNotBlank) ?: config.label()
-                        val udpWarning = proxyWarning?.let { " $it" }.orEmpty()
-                        "Proxy test passed. Saved $profileName for ${tile.displayName}. Reopen the copy to apply it.$udpWarning"
+                        "$profileName applied to ${tile.displayName}. $testSummary Reopen the copy to use it."
                     }
                 )
             } catch (error: Throwable) {
@@ -1603,6 +1633,7 @@ private fun ClonyHomeRedesigned(
     onRetry: (String) -> Unit,
     onRefresh: () -> Unit,
     onOpenClone: (AppTile) -> Unit,
+    onRestartClone: (AppTile) -> Unit,
     onCreateCopies: (AppTile, List<String>, CloneBuildProps, CloneNetworkIdentitySettings, CloneHardwareIdentitySettings, Boolean) -> Unit,
     onInstallIntoContainer: (AppTile, Int) -> Unit,
     onSaveBuildPropsTemplate: (AppTile, CloneBuildProps) -> Unit,
@@ -1932,6 +1963,7 @@ private fun ClonyHomeRedesigned(
                         Text(stringResource(R.string.app_name), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         Text("Private app copies", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    TextButton(onClick = { context.startActivity(Intent(context, BatteryDiagnosticsActivity::class.java)) }) { Text("Diagnostics") }
                     TextButton(onClick = onRefresh) { Text("Refresh") }
                 } else {
                     if (cloneFeatureScreen == CloneFeatureScreen.CLONE_SETTINGS) {
@@ -2077,6 +2109,8 @@ private fun ClonyHomeRedesigned(
                         }
                     )
                     CloneFeatureScreen.DEVICE_PROFILE_HARDWARE -> DeviceProfileHardwareScreen(
+                        simulationPackage = detailApp.packageName,
+                        simulationUser = editingClone?.virtualUserId,
                         appLabel = detailApp.label,
                         editingCloneName = editingClone?.displayName,
                         settings = hardwareIdentitySettings,
@@ -2167,6 +2201,7 @@ private fun ClonyHomeRedesigned(
                                             isEnabled = busyPackageName == null,
                                             modifier = Modifier.weight(1f),
                                             onClick = { onOpenClone(app) },
+                                            onRestart = { onRestartClone(app) },
                                             onEditClone = {
                                                 systemApps.firstOrNull { it.packageName == app.packageName }
                                                     ?.let { openSystemApp(it, app) }
@@ -2555,14 +2590,17 @@ private fun CloneProxyPickerSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 22.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("Proxy", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(
-                "Choose a saved SOCKS5 or HTTP profile for ${app.displayName}.",
+                "Tap a profile to test SOCKS5 and HTTP CONNECT for ${app.displayName} and use the faster protocol.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -2606,7 +2644,9 @@ private fun CloneProxyPickerSheet(
                         val config = configResult.getOrNull()
                         val supportError = configResult.exceptionOrNull()?.message
                             ?: "This profile cannot be used by cloned apps."
-                        val isCurrent = config != null && currentConfig?.matches(config) == true
+                        val applied = currentConfig?.takeIf { saved ->
+                            config != null && saved.type != 0 && saved.sameProxyEndpoint(config)
+                        }
                         val name = runCatching { profile.displayName() }.getOrDefault("Saved proxy")
                         val detail = runCatching {
                             "${profile.displayType()} · ${profile.displayAddress()} · ${option.groupName}"
@@ -2617,7 +2657,7 @@ private fun CloneProxyPickerSheet(
                             },
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isCurrent) MaterialTheme.colorScheme.secondaryContainer
+                                containerColor = if (applied != null) MaterialTheme.colorScheme.secondaryContainer
                                 else MaterialTheme.colorScheme.surfaceContainerLow
                             )
                         ) {
@@ -2642,7 +2682,7 @@ private fun CloneProxyPickerSheet(
                                 }
                                 Text(
                                     when {
-                                        isCurrent -> "In use"
+                                        applied != null -> "${proxyProtocolName(applied.type)} in use"
                                         config == null -> "Unsupported"
                                         else -> "Select"
                                     },
@@ -2651,6 +2691,7 @@ private fun CloneProxyPickerSheet(
                                     else MaterialTheme.colorScheme.primary
                                 )
                             }
+
                         }
                     }
                 }
@@ -2669,6 +2710,7 @@ private fun AppGridTile(
     isEnabled: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
+    onRestart: () -> Unit,
     onEditClone: () -> Unit,
     onProxy: () -> Unit,
     onPin: () -> Unit,
@@ -2709,6 +2751,15 @@ private fun AppGridTile(
                 expanded = actionsExpanded,
                 onDismissRequest = { actionsExpanded = false }
             ) {
+                if (app.packageName == "com.android.chrome") {
+                    DropdownMenuItem(
+                        text = { Text("Restart copy") },
+                        onClick = {
+                            actionsExpanded = false
+                            onRestart()
+                        }
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Edit Clone") },
                     onClick = {

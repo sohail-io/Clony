@@ -39,6 +39,7 @@ import top.niunaijun.blackbox.fake.service.IDisplayManagerProxy;
 import top.niunaijun.blackbox.fake.service.IFingerprintManagerProxy;
 import top.niunaijun.blackbox.fake.service.IGraphicsStatsProxy;
 import top.niunaijun.blackbox.fake.service.IJobServiceProxy;
+import top.niunaijun.blackbox.fake.service.ICrossProfileAppsProxy;
 import top.niunaijun.blackbox.fake.service.ILauncherAppsProxy;
 import top.niunaijun.blackbox.fake.service.ILocationManagerProxy;
 import top.niunaijun.blackbox.fake.service.IMediaRouterServiceProxy;
@@ -205,6 +206,9 @@ public class HookManager {
             }
             
             if (BuildCompat.isPie()) {
+                if (BlackBoxCore.get().isBlackProcess()) {
+                    addInjector(new ICrossProfileAppsProxy());
+                }
                 addInjector(new ISystemUpdateProxy());
             }
             

@@ -52,6 +52,11 @@ public final class NekoProxyEngine {
 
     private NekoProxyEngine() { }
 
+    /** Returns the local mixed listener in this process, or zero for a direct connection. */
+    public static synchronized int getLocalPort() {
+        return localPort;
+    }
+
     /** Starts sing-box and returns the local SOCKS5 inbound port for Clony's socket hook. */
     public static int start(
             Context context,
@@ -207,8 +212,8 @@ public final class NekoProxyEngine {
                         .put("action", "hijack-dns"));
         root.put("route", new JSONObject()
                 .put("rules", routeRules)
-                .put("final", "proxy")
-                .put("auto_detect_interface", true));
+                // This is a loopback proxy with no TUN interface to exclude.
+                .put("final", "proxy"));
         return root;
     }
 

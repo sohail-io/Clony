@@ -601,6 +601,10 @@ public class BPackageManager extends BlackManager<IBPackageManagerService> {
         }
     }
 
+    public boolean stopProcessesForRestart(String packageName, int userId) throws RemoteException {
+        return getService().stopProcessesForRestart(packageName, userId);
+    }
+
     public void stopPackage(String packageName, int userId) {
         try {
             getService().stopPackage(packageName, userId);

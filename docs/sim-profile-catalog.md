@@ -1,34 +1,62 @@
 # SIM profile catalog
 
-The app bundles its SIM profile catalog in `SimProfileDirectory.kt`; choosing a
-profile works offline. Each entry records the subscriber evidence, its reporting
-period, the ranking source, the MCC/MNC reference, and the review date.
+The offline picker offers 241 countries and territories with verified carrier
+profiles, including Kosovo (XK). The original 35 presets retain their existing
+carrier, PLMN, subscriber evidence and ranking period in `SimProfileDirectory.kt`.
+The other 206 entries come from `RegistryCarrierProfiles.kt` and identify a
+representative operating network. A subscriber ranking is optional for these entries.
 
-## Supported countries
+## Verification and shared networks
 
-The reviewed catalog currently covers Bangladesh, Brazil, China, Ethiopia,
-France, Germany, India, Indonesia, Iran, Japan, Mexico, Nigeria, Pakistan,
-Russia, Turkey, the United Arab Emirates, and the United States. The picker
-lists only these countries. Add a country only after a leading-carrier ranking
-and a valid representative PLMN can both be sourced.
+The 2026-11-29 review matched each new carrier and full PLMN to an Operational
+record in the [MCC-MNC.dev CSV](https://mcc-mnc.dev/data/networks.csv).
+Leading zeros are significant. Records marked allocated, testing, withdrawn or
+unknown alone do not qualify. The source CSV has SHA-256
+`689a104621ac1b9896ffe9ff7d0d77d894b4f9812b32eb235d880afe4f93b067`.
+The [ITU E.212 assignment list](https://www.itu.int/dms_pub/itu-t/opb/sp/T-SP-E.212B-2023-PDF-E.pdf)
+and [Vodafone roaming footprint](https://www.vodafone.de/media/downloads/pdf/roaming-footprint-iot-easy-connect.pdf)
+provide additional code checks where available. Carrier names and assignments can change after review.
 
-The global ranking entries use TeleGeography's June 2026 largest-operator
-table. Germany, France, Russia, and Turkey use MCC-MNC.dev's Europe 2026
-ranking. The UAE entry uses Etisalat's FY2025 reporting: 14.57 million active
-mobile subscribers and a 60.0% mobile subscriber share as of 2025-12-31. The
-picker uses the operator's current Etisalat name. Ranking periods are saved on
-each entry; they are not implied to be identical.
+The picker keeps a territory's ISO code when a network uses a shared or external MCC.
+The registry's operators and service-area notes identify Åland, Bonaire, French Guiana,
+Guadeloupe, Jersey, Martinique, Mayotte, Norfolk Island, the Palestinian territories,
+Saint Barthélemy, Saint Martin, Sint Maarten and the US Virgin Islands.
+Vodafone also explicitly lists Guam, San Marino, Svalbard and Jan Mayen, and the Vatican
+under the selected codes. The [Australian government's Christmas Island guide](https://www.infrastructure.gov.au/territories-regions/territories/indian-ocean-territories-christmas-island-and-cocos-keeling-islands/christmas-island/christmas-island-travel-information)
+identifies Telstra, and [Orange Morocco's service-area list](https://www.orange.ma/content/download/186613/2998937/version/1/file/Villes%2Bcouvertes%2Bpar%2Bla%2B5G.pdf)
+identifies Laâyoune and Dakhla in Western Sahara. Those two entries use the serving
+operator's representative PLMN.
 
-The catalog selects one representative PLMN for each carrier. A carrier may
-have multiple PLMNs, and some carriers use regional codes. For example, India's
-Jio entry uses the Jio PLMN `405854`.
+## Entries without a verified public carrier and PLMN
+
+Antarctica (AQ), Bouvet Island (BV), Cocos (Keeling) Islands (CC), South Georgia
+and the South Sandwich Islands (GS), Heard Island and McDonald Islands (HM),
+British Indian Ocean Territory (IO), Pitcairn (PN), French Southern Territories
+(TF) and US Minor Outlying Islands (UM) are omitted from the picker and its search
+results. Previously saved country-only selections can still be displayed.
+[Telenor documents a commercial base station at Troll in Antarctica](https://www.telenor.com/media/newsroom/press-releases/worlds-southernmost-base-station-to-be-established-in-antarctica/).
+The source does not identify the PLMN broadcast there. On Diego Garcia,
+[Sure retired the FonePlus 2G network](https://sure.io/assets/pdfs/Sure-Updates-January-2024-Final.pdf).
+The registry still lists 99501 for that network. The published [Sure4G service details](https://www.sure.io/sure4g/)
+do not verify that identifier for the replacement network. [UK Pitcairn travel advice](https://www.gov.uk/foreign-travel-advice/pitcairn-island/safety-and-security)
+and the [Cocos travel guide](https://www.infrastructure.gov.au/territories-regions-cities/territories/indian-ocean-territories/cocos-keeling-islands/travel-information)
+describe the local connectivity limitations.
+
+Selecting a newly supported entry saves its carrier and PLMN. Selecting it again
+also updates a previously saved country-only selection.
+
+## MCC/MNC lookup
+
+The read-only lookup groups the original snapshot's operational, temporarily
+operational and allocated codes by MCC. It also includes the reviewed shared
+codes used in the picker. Each MNC retains its two- or three-digit width.
 
 ## Attribution and data license
 
 MCC/MNC reference data is adapted from MCC-MNC.dev's manually reviewed
 registry, which is released under Creative Commons Attribution-ShareAlike 4.0
 International (CC BY-SA 4.0). The MCC/MNC-derived catalog data in
-`SimProfileDirectory.kt` is available under the same license. Attribution:
+`SimProfileDirectory.kt`, `RegistryCarrierProfiles.kt` and `CountryNetworkCodes.kt` is available under the same license. Attribution:
 
 > Data: MCC-MNC.dev (https://mcc-mnc.dev) — CC BY-SA 4.0
 
@@ -44,4 +72,4 @@ Sources:
 - [e& FY2025 UAE subscriber and market-share reporting](https://ise-prodnr-eu-west-1-data-integration.s3-eu-west-1.amazonaws.com/202603/bed5be39-293a-4ea5-b880-4ed20c2c0279.pdf)
 - [Etisalat's current group identity](https://www.eand.com/en/news/27-10-26-etisalat-record-9m-2026-performance.html)
 
-Catalog review date: 2026-11-27.
+The original ranking review was dated 2026-11-27. The expanded catalog was reviewed on 2026-11-29.

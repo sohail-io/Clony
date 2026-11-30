@@ -44,9 +44,12 @@ func (w *boxPlatformInterfaceWrapper) UsePlatformAutoDetectInterfaceControl() bo
 }
 
 func (w *boxPlatformInterfaceWrapper) AutoDetectInterfaceControl(fd int) error {
-	// Clony's sing-box instance has no device-wide VPN to protect against.
-	// The proxy engine runs beside the clone-local socket hook, so sockets use
-	// Android's normal network and must not be sent to NekoBox's protect_path.
+	// call protect_path
+	if !isBgProcess {
+		_ = sendFdToProtect(fd, "protect_path")
+		return nil
+	}
+	// bg process call VPNService
 	return intfBox.AutoDetectInterfaceControl(int32(fd))
 }
 

@@ -2,6 +2,11 @@ package com.clony
 
 import android.app.Application
 import android.app.Activity
+import android.content.ComponentName
+import android.content.Intent
+import android.content.ServiceConnection
+import android.net.Uri
+import android.os.IBinder
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -12,6 +17,10 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.webkit.CookieManager
 import android.webkit.WebView
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
+import androidx.webkit.WebViewFeature
+import com.clony.proxyengine.NekoProxyEngine
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.app.BActivityThread
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
@@ -161,6 +170,36 @@ private object RecaptchaWebCompatibility {
     }
 }
 
+// Chrome normally finishes this activity after its continuation comes to the front.
+// If that handoff stalls, finish the completed screen so ActivityStack can recover the browser task.
+private fun watchChromeFirstRunCompletion(activity: Activity): () -> Unit {
+    val preferences = activity.getSharedPreferences("com.android.chrome_preferences", Context.MODE_PRIVATE)
+    val view = activity.window.decorView
+    val finishIfCompleted = Runnable {
+        if (!activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus() &&
+            preferences.getBoolean("first_run_flow", false)) {
+            Log.i(TRACE_TAG, "Finishing completed Chrome first-run screen")
+            activity.finish()
+        }
+    }
+    val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "first_run_flow") {
+            view.removeCallbacks(finishIfCompleted)
+            view.postDelayed(finishIfCompleted, 1000)
+        }
+    }
+    preferences.registerOnSharedPreferenceChangeListener(listener)
+    if (preferences.getBoolean("first_run_flow", false)) view.postDelayed(finishIfCompleted, 1000)
+    return {
+        preferences.unregisterOnSharedPreferenceChangeListener(listener)
+        view.removeCallbacks(finishIfCompleted)
+    }
+}
+
+internal fun isTikTokWebViewProcess(packageName: String?, processName: String?): Boolean =
+    processName == packageName &&
+        (packageName == "com.zhiliaoapp.musically" || packageName == "com.ss.android.ugc.trill")
+
 class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
@@ -209,11 +248,40 @@ class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
                 application: Application?,
                 userId: Int
             ) {
+                val tikTokWebViewProcess = isTikTokWebViewProcess(packageName, processName)
+                if (tikTokWebViewProcess) {
+                    val port = NekoProxyEngine.getLocalPort()
+                    val scope = "package=$packageName copy=$userId"
+                    if (port > 0) {
+                        try {
+                            if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                                val proxy = ProxyConfig.Builder().addProxyRule("http://127.0.0.1:$port").build()
+                                val started = SystemClock.elapsedRealtime()
+                                Log.i("ClonyWebView", "event=webview_proxy result=requested $scope")
+                                ProxyController.getInstance().setProxyOverride(proxy, { it.run() }) {
+                                    val elapsed = SystemClock.elapsedRealtime() - started
+                                    Log.i("ClonyWebView", "event=webview_proxy result=applied $scope elapsed_ms=$elapsed")
+                                }
+                            } else {
+                                Log.w("ClonyWebView", "event=webview_proxy result=unsupported $scope")
+                            }
+                        } catch (error: RuntimeException) {
+                            Log.w("ClonyWebView", "event=webview_proxy result=failed $scope error_type=${error.javaClass.simpleName}")
+                        }
+                    } else {
+                        Log.i("ClonyWebView", "event=webview_proxy result=no_listener $scope")
+                    }
+                }
                 val recaptchaWebCompatibilityPackage = packageName?.takeIf {
                     CloneRecaptchaWorkaroundStore.read(this@ClonyApplication, it, userId)
                 }
                 Log.i(TRACE_TAG, "virtualApp stage=beforeOnCreate package=" + packageName +
                     " process=" + processName + " userId=" + userId)
+                val firstRunObservers = mutableMapOf<Activity, () -> Unit>()
+                val gpsConnections = mutableMapOf<Activity, ServiceConnection>()
+                fun releaseGps(activity: Activity) {
+                    gpsConnections.remove(activity)?.let { this@ClonyApplication.unbindService(it) }
+                }
                 application?.registerActivityLifecycleCallbacks(object :
                     Application.ActivityLifecycleCallbacks {
                     override fun onActivityCreated(activity: Activity, state: android.os.Bundle?) {
@@ -223,12 +291,38 @@ class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
                     }
                     override fun onActivityStarted(activity: Activity) = Unit
                     override fun onActivityResumed(activity: Activity) {
+                        if (tikTokWebViewProcess && packageName != null) {
+                            WebViewNetworkDiagnostics.onResume(this@ClonyApplication, packageName, userId)
+                        }
+                        if (packageName == "com.android.chrome" && activity.javaClass.name ==
+                            "org.chromium.chrome.browser.firstrun.FirstRunActivity" && activity !in firstRunObservers) {
+                            firstRunObservers[activity] = watchChromeFirstRunCompletion(activity)
+                        }
+                        if (packageName != null && activity !in gpsConnections) {
+                            val connection = object : ServiceConnection {
+                                override fun onServiceConnected(name: ComponentName, binder: IBinder) = Unit
+                                override fun onServiceDisconnected(name: ComponentName) = Unit
+                            }
+                            // A distinct binding per resumed activity also releases on guest process death.
+                            val intent = Intent(this@ClonyApplication, MockGpsService::class.java)
+                                .setData(Uri.parse("clony-gps://activity/${java.util.UUID.randomUUID()}"))
+                                .putExtra("copyPackage", packageName).putExtra("copyUser", userId)
+                            try {
+                                if (this@ClonyApplication.bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
+                                    gpsConnections[activity] = connection
+                                }
+                            } catch (e: RuntimeException) {
+                                Log.w(TRACE_TAG, "Could not bind the copy's GPS session", e)
+                            }
+                        }
                         SimpleCrashFix.onVirtualActivityResumed(activity)
                         recaptchaWebCompatibilityPackage?.let {
                             RecaptchaWebCompatibility.attach(activity, it, userId)
                         }
                     }
                     override fun onActivityPaused(activity: Activity) {
+                        firstRunObservers.remove(activity)?.invoke()
+                        releaseGps(activity)
                         SimpleCrashFix.onVirtualActivityPaused(activity)
                     }
                     override fun onActivityStopped(activity: Activity) = Unit
@@ -237,6 +331,8 @@ class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
                         state: android.os.Bundle
                     ) = Unit
                     override fun onActivityDestroyed(activity: Activity) {
+                        firstRunObservers.remove(activity)?.invoke()
+                        releaseGps(activity)
                         RecaptchaWebCompatibility.detach(activity)
                         SimpleCrashFix.onVirtualActivityDestroyed(activity)
                     }

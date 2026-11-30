@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
+import android.net.Uri;
 import android.os.IBinder;
 import android.os.IInterface;
 import android.util.Log;
@@ -361,8 +362,13 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             }
             Intent target = new Intent(intent);
             if (resolved != null) target.setComponent(new ComponentName(resolved.serviceInfo.packageName, resolved.serviceInfo.name));
-            Intent proxyIntent = BlackBoxCore.getBActivityManager().bindService(target,
-                    connection == null ? null : connection.asBinder(), resolvedType, userId);
+            String instanceName = instanceNameIndex >= 0 && args[instanceNameIndex] instanceof String
+                    ? (String) args[instanceNameIndex] : null;
+            Intent proxyIntent = instanceName == null
+                    ? BlackBoxCore.getBActivityManager().bindService(target,
+                    connection == null ? null : connection.asBinder(), resolvedType, userId)
+                    : BlackBoxCore.getBActivityManager().bindServiceWithInstance(target,
+                    connection == null ? null : connection.asBinder(), resolvedType, userId, instanceName);
             boolean virtualRoute = proxyIntent != null && proxyIntent.getComponent() != null
                     && BlackBoxCore.getHostPkg().equals(proxyIntent.getComponent().getPackageName());
             if (virtualGoogle && !virtualRoute) throw new IllegalStateException("Virtual Google service binding failed");
@@ -379,12 +385,11 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 int flagsIndex = getFlagsIndex(args);
                 if (flagsIndex >= 0) args[flagsIndex] = MethodParameterUtils.toInt(args[flagsIndex]) & ~Context.BIND_EXTERNAL_SERVICE;
                 if (instanceNameIndex >= 0 && args[instanceNameIndex] instanceof String) {
-                    String instanceName = (String) args[instanceNameIndex];
                     args[instanceNameIndex] = null;
                     ComponentName targetComponent = target.getComponent();
                     Slog.i(TAG, "service_bind_virtual_instance package="
                             + (targetComponent == null ? "unknown" : targetComponent.getPackageName())
-                            + " instance=" + instanceName + " result=shared_proxy_process");
+                            + " instance=" + instanceName + " result=instance_identity_forwarded");
                 }
             }
             args[callingPackageIndex] = BlackBoxCore.getHostPkg();
@@ -759,8 +764,28 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class GrantUriPermission extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (isVirtualChromeAssistContentUri(args)) {
+                Slog.i(TAG, "Skipping host URI grant for virtual Chrome assist content");
+                return null;
+            }
             MethodParameterUtils.replaceLastUid(args);
             return method.invoke(who, args);
+        }
+
+        private static boolean isVirtualChromeAssistContentUri(Object[] args) {
+            if (!"com.android.chrome".equals(BActivityThread.getAppPackageName()) || args == null) {
+                return false;
+            }
+            for (Object arg : args) {
+                if (arg instanceof Uri) {
+                    Uri uri = (Uri) arg;
+                    if ("content".equals(uri.getScheme())
+                            && "com.android.chrome.PageContentProvider".equals(uri.getAuthority())) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
     }
 
@@ -797,10 +822,33 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         }
     }
 
+    // Android checks the Linux UID when deciding whether a new WebView can use the network.
+    // Check the guest manifest first, then let Android decide for the UID that owns this process.
+    private static Object checkInternetPermission(Object who, Method method, Object[] args)
+            throws Throwable {
+        AppConfig config = BActivityThread.getAppConfig();
+        if (config == null || args.length < 3 || !(args[1] instanceof Integer)
+                || !(args[2] instanceof Integer) || (int) args[1] != android.os.Process.myPid()
+                || (int) args[2] != android.os.Process.myUid()) {
+            return method.invoke(who, args);
+        }
+        android.content.pm.PackageInfo guest = BlackBoxCore.getBPackageManager().getPackageInfo(
+                config.packageName, PackageManager.GET_PERMISSIONS, config.userId);
+        if (guest == null || guest.requestedPermissions == null
+                || !java.util.Arrays.asList(guest.requestedPermissions).contains(Manifest.permission.INTERNET)) {
+            return PackageManager.PERMISSION_DENIED;
+        }
+        args[2] = BlackBoxCore.getHostUid();
+        return method.invoke(who, args);
+    }
+
     @ProxyMethod("checkPermission")
     public static class checkPermission extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (Manifest.permission.INTERNET.equals(args[0])) {
+                return checkInternetPermission(who, method, args);
+            }
             MethodParameterUtils.replaceLastUid(args);
             String permission = (String) args[0];
             if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)) {
@@ -843,6 +891,9 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class CheckPermissionForDevice extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (Manifest.permission.INTERNET.equals(args[0])) {
+                return checkInternetPermission(who, method, args);
+            }
             String permission = (String) args[0];
             int uidIndex = args.length > 2 && args[2] instanceof Integer ? 2 : -1;
             if (uidIndex >= 0 && args[uidIndex].equals(BlackBoxCore.getBUid())) {

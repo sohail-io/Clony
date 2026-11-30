@@ -59,7 +59,9 @@ public class ActivityStack {
     private final Map<IBinder, Intent> mActivityIntents = new ConcurrentHashMap<>();
 
     private static final String CHROME_PACKAGE = "com.android.chrome";
-    private static final long CHROME_FIRST_RUN_RECOVERY_DELAY_MS = 500L;
+    // Reopen Chrome in the same finish transaction window. A longer delay exposes
+    // the host task between Chrome's first-run screen and its browser activity.
+    private static final long CHROME_FIRST_RUN_RECOVERY_DELAY_MS = 0L;
 
     public static final int LAUNCH_TIME_OUT = 0;
     private final Handler mHandler = new Handler(Looper.getMainLooper()) {

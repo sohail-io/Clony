@@ -37,6 +37,8 @@ root = pathlib.Path(__file__).resolve().parent.parent
 sdk, jdk = args.sdk.resolve(), args.jdk.resolve()
 keystore = args.keystore.resolve()
 build_tools = sdk / "build-tools" / args.build_tools
+d8 = build_tools / ("d8.bat" if os.name == "nt" else "d8")
+apksigner = build_tools / ("apksigner.bat" if os.name == "nt" else "apksigner")
 android_jar = sdk / "platforms" / "android-37.0" / "android.jar"
 if not keystore.is_file():
     raise SystemExit(f"Debug signing key not found: {keystore}")
@@ -77,7 +79,7 @@ with tempfile.TemporaryDirectory(prefix="clony-launchers-") as temporary:
         source,
     )
     run(
-        build_tools / "d8",
+        d8,
         "--min-api", "24",
         "--lib", android_jar,
         "--output", dex,
@@ -107,7 +109,7 @@ with tempfile.TemporaryDirectory(prefix="clony-launchers-") as temporary:
         run(build_tools / "zipalign", "-f", "4", raw, aligned)
         apk.parent.mkdir(parents=True, exist_ok=True)
         run(
-            build_tools / "apksigner", "sign",
+            apksigner, "sign",
             "--ks", keystore,
             "--ks-pass", "pass:android",
             "--key-pass", "pass:android",
@@ -115,7 +117,7 @@ with tempfile.TemporaryDirectory(prefix="clony-launchers-") as temporary:
             "--v4-signing-enabled", "false",
             "--out", apk, aligned,
         )
-        run(build_tools / "apksigner", "verify", apk)
+        run(apksigner, "verify", apk)
         run(build_tools / "zipalign", "-c", "4", apk)
         result = subprocess.check_output(
             [str(build_tools / "aapt"), "dump", "badging", str(apk)],

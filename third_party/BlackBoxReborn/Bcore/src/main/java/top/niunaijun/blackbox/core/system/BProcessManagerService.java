@@ -52,6 +52,11 @@ public class BProcessManagerService implements ISystemService {
     }
 
     public ProcessRecord startProcessLocked(String packageName, String processName, int userId, int bpid, int callingPid) {
+        return startProcessLocked(packageName, processName, userId, bpid, callingPid, null);
+    }
+
+    public ProcessRecord startProcessLocked(String packageName, String processName, int userId, int bpid,
+                                            int callingPid, String processInstanceName) {
         ApplicationInfo info = BPackageManagerService.get().getApplicationInfo(packageName, 0, userId);
         if (info == null)
             return null;
@@ -64,7 +69,7 @@ public class BProcessManagerService implements ISystemService {
                 bProcess = new HashMap<>();
             }
             if (bpid == -1) {
-                app = bProcess.get(processName);
+                app = bProcess.get(getProcessKey(processName, processInstanceName));
                 if (app != null) {
                     if (app.initLock != null) {
                         if (!app.initLock.block(10000)) {
@@ -82,14 +87,14 @@ public class BProcessManagerService implements ISystemService {
             if (bpid == -1) {
                 throw new RuntimeException("No processes available");
             }
-            app = new ProcessRecord(info, processName);
+            app = new ProcessRecord(info, processName, processInstanceName);
             app.uid = Process.myUid();
             app.bpid = bpid;
             app.buid = buid;
             app.callingBUid = getBUidByPidOrPackageName(callingPid, packageName);
             app.userId = userId;
 
-            bProcess.put(processName, app);
+            bProcess.put(app.processKey, app);
             mPidsSelfLocked.add(app);
 
             synchronized (mProcessMap) {
@@ -101,7 +106,7 @@ public class BProcessManagerService implements ISystemService {
             } finally {
                 app.initLock.open();
                 if (!initialized) {
-                    bProcess.remove(processName, app);
+                    bProcess.remove(app.processKey, app);
                     mPidsSelfLocked.remove(app);
                     if (bProcess.isEmpty()) mProcessMap.remove(buid, bProcess);
                 }
@@ -133,23 +138,34 @@ public class BProcessManagerService implements ISystemService {
     }
 
     public void restartAppProcess(String packageName, String processName, int userId) {
+        restartAppProcess(packageName, processName, userId, null);
+    }
+
+    public void restartAppProcess(String packageName, String processName, int userId, String processInstanceName) {
         synchronized (mProcessLock) {
             int callingUid = Binder.getCallingUid();
             int callingPid = Binder.getCallingPid();
             ProcessRecord app = findProcessByPid(callingPid);
             if (app != null) {
-                if (!app.getPackageName().equals(packageName) || !app.processName.equals(processName) || app.userId != userId) {
+                if (!app.getPackageName().equals(packageName) || !app.processName.equals(processName)
+                        || app.userId != userId
+                        || !java.util.Objects.equals(app.processInstanceName, processInstanceName)) {
                     throw new IllegalStateException("Cannot restore a different virtual process into this PID");
                 }
                 if (!initAppProcessL(app)) throw new IllegalStateException("Could not restore virtual process configuration");
             } else {
-                ProcessRecord stale = findProcessRecord(packageName, processName, userId);
+                ProcessRecord stale = findProcessRecord(packageName, processName, userId, processInstanceName);
                 if (stale != null) onProcessDie(stale);
                 String stubProcessName = getProcessName(BlackBoxCore.getContext(), callingPid);
                 int bpid = parseBPid(stubProcessName);
-                startProcessLocked(packageName, processName, userId, bpid, callingPid);
+                startProcessLocked(packageName, processName, userId, bpid, callingPid, processInstanceName);
             }
         }
+    }
+
+    private static String getProcessKey(String processName, String processInstanceName) {
+        return processInstanceName == null || processInstanceName.isEmpty()
+                ? processName : processName + "#isolated:" + processInstanceName;
     }
 
     private int parseBPid(String stubProcessName) {
@@ -217,7 +233,7 @@ public class BProcessManagerService implements ISystemService {
             record.kill();
             Map<String, ProcessRecord> process = mProcessMap.get(record.buid);
             if (process != null) {
-                process.remove(record.processName, record);
+                process.remove(record.processKey, record);
                 if (process.isEmpty()) {
                     mProcessMap.remove(record.buid);
                 }
@@ -230,13 +246,18 @@ public class BProcessManagerService implements ISystemService {
     }
 
     public ProcessRecord findProcessRecord(String packageName, String processName, int userId) {
+        return findProcessRecord(packageName, processName, userId, null);
+    }
+
+    public ProcessRecord findProcessRecord(String packageName, String processName, int userId,
+                                           String processInstanceName) {
         synchronized (mProcessMap) {
             int appId = BPackageManagerService.get().getAppId(packageName);
             int buid = BUserHandle.getUid(userId, appId);
             Map<String, ProcessRecord> processRecordMap = mProcessMap.get(buid);
             if (processRecordMap == null)
                 return null;
-            return processRecordMap.get(processName);
+            return processRecordMap.get(getProcessKey(processName, processInstanceName));
         }
     }
 

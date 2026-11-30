@@ -47,6 +47,16 @@ public class ISubProxy extends BinderInvocationStub {
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         Object result = super.invoke(proxy, method, args);
         CloneNetworkIdentityStore.Options options = ITelephonyManagerProxy.identityOptions();
+        if (ITelephonyManagerProxy.isCountryOnlyProfile(options)) {
+            if (result instanceof SubscriptionInfo) {
+                applyCountry((SubscriptionInfo) result, options.simCountryIso);
+            } else if (result instanceof List<?>) {
+                for (Object item : (List<?>) result) {
+                    if (item instanceof SubscriptionInfo) applyCountry((SubscriptionInfo) item, options.simCountryIso);
+                }
+            }
+            return result;
+        }
         if (!ITelephonyManagerProxy.isSimProfileActive(options)) return result;
         if ("getActiveSubIdList".equals(method.getName()) && result instanceof int[]) {
             return new int[]{syntheticSubscriptionId(null, method, args)};
@@ -87,6 +97,14 @@ public class ISubProxy extends BinderInvocationStub {
         return result;
     }
 
+    private static void applyCountry(SubscriptionInfo info, String iso) {
+        try {
+            setLegacyField(info, "mCountryIso", iso.toLowerCase(java.util.Locale.ROOT));
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            android.util.Log.w("ISubProxy", "Could not set the SIM subscription country", error);
+        }
+    }
+
     private static SubscriptionInfo applyProfile(
             SubscriptionInfo info,
             CloneNetworkIdentityStore.Options options,
@@ -100,6 +118,11 @@ public class ISubProxy extends BinderInvocationStub {
         String mcc = options.simOperatorCode.substring(0, 3);
         String mnc = options.simOperatorCode.substring(3);
         try {
+            if (info == null && (android.os.Build.VERSION.SDK_INT == 35 || android.os.Build.VERSION.SDK_INT == 36)) {
+                return createSimulatedSubscription(options, syntheticSubscriptionId(null, sourceMethod, args),
+                        syntheticSlotIndex(null, sourceMethod, args), iccid,
+                        ITelephonyManagerProxy.simulatedPhoneNumber(options));
+            }
             Class<?> builderClass = Class.forName(SubscriptionInfo.class.getName() + "$Builder");
             Object builder = info == null
                     ? builderClass.getDeclaredConstructor().newInstance()
@@ -126,6 +149,60 @@ public class ISubProxy extends BinderInvocationStub {
             android.util.Log.w("ISubProxy", "Could not build the selected SIM subscription view",
                     error);
             return info == null ? null : applyProfileWithLegacyFields(info, options, iccid, mcc, mnc);
+        }
+    }
+
+    // The local Parcelable layout is version-specific. Only use it for API 35/36,
+    // where an app cannot rely on access to SubscriptionInfo.Builder.
+    static SubscriptionInfo createSimulatedSubscription(CloneNetworkIdentityStore.Options options,
+            int id, int slot, String iccid, String number) {
+        android.os.Parcel data = android.os.Parcel.obtain();
+        try {
+            String carrier = options.simCarrierName.trim();
+            data.writeInt(id);
+            data.writeString(iccid);
+            data.writeInt(slot);
+            android.text.TextUtils.writeToParcel(carrier, data, 0); // display name
+            android.text.TextUtils.writeToParcel(carrier, data, 0); // carrier name
+            data.writeInt(0); // display name source
+            data.writeInt(0); // icon tint
+            data.writeString(number == null ? "" : number);
+            data.writeInt(0); // roaming disabled
+            data.writeString(options.simOperatorCode.substring(0, 3));
+            data.writeString(options.simOperatorCode.substring(3));
+            data.writeString(options.simCountryIso.trim());
+            data.writeBoolean(false); // embedded
+            data.writeTypedArray(null, 0); // native access rules
+            data.writeString(""); // card string
+            data.writeInt(-1); // card ID
+            data.writeInt(0); // port
+            data.writeBoolean(false); // opportunistic
+            data.writeString(null); // null group UUID (same null encoding for UTF-8 and UTF-16)
+            data.writeBoolean(false); // group disabled
+            data.writeInt(-1); // unknown carrier ID
+            data.writeInt(-1); // unset profile class
+            data.writeInt(0); // local SIM
+            data.writeStringArray(new String[0]); // equivalent home networks
+            data.writeStringArray(new String[0]); // home networks
+            data.writeString(""); // group owner
+            data.writeTypedArray(null, 0); // carrier configuration access rules
+            data.writeBoolean(true); // UICC applications enabled
+            data.writeInt(0); // default usage
+            data.writeBoolean(false); // satellite-only network
+            data.writeInt(0); // service capabilities
+            data.writeInt(0); // transfer status
+            if (android.os.Build.VERSION.SDK_INT == 36) data.writeBoolean(false); // satellite emergency support
+            data.setDataPosition(0);
+            SubscriptionInfo result = SubscriptionInfo.CREATOR.createFromParcel(data);
+            if (data.dataAvail() != 0 || id != result.getSubscriptionId() || slot != result.getSimSlotIndex()
+                    || !options.simCountryIso.trim().equals(result.getCountryIso())
+                    || !carrier.contentEquals(result.getCarrierName())
+                    || !options.simOperatorCode.equals(result.getMccString() + result.getMncString())) {
+                throw new IllegalStateException("Unexpected subscription parcel layout");
+            }
+            return result;
+        } finally {
+            data.recycle();
         }
     }
 

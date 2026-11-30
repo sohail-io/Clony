@@ -13,11 +13,19 @@ static bool transfer(int fd,void* data,size_t size,bool writing,long long deadli
  auto p=(unsigned char*)data;
  while(size){
   int ms=(int)(deadline-now());if(ms<=0){errno=ETIMEDOUT;return false;}
-  pollfd f{fd,(short)(writing?POLLOUT:POLLIN),0};int r=poll(&f,1,ms);
-  if(r<0&&errno==EINTR)continue;if(r<=0){if(!r)errno=ETIMEDOUT;return false;}
   ssize_t n=writing?send(fd,p,size,MSG_DONTWAIT|MSG_NOSIGNAL):recv(fd,p,size,MSG_DONTWAIT);
-  if(n<0&&(errno==EINTR||errno==EAGAIN))continue;
-  if(n<=0){errno=ECONNRESET;return false;}p+=n;size-=n;
+  if (n > 0) {
+   p += n;
+   size -= n;
+   continue;
+  }
+  if (n == 0) { errno=ECONNRESET; return false; }
+  if (errno == EINTR) continue;
+  if (errno != EAGAIN && errno != EWOULDBLOCK) return false;
+  pollfd item{fd, static_cast<short>(writing ? POLLOUT : POLLIN), 0};
+  int ready = poll(&item, 1, ms);
+  if (ready == 0) { errno=ETIMEDOUT; return false; }
+  if (ready < 0 && errno != EINTR) return false;
  }return true;
 }
 static std::string base64(const std::string& data){
@@ -27,10 +35,13 @@ static std::string base64(const std::string& data){
  if(bits>-6)out+=alphabet[((value<<8)>>(bits+8))&63];while(out.size()%4)out+='=';return out;
 }
 static bool socks5Authenticate(int fd,const Config& c,const std::function<bool(const std::string&)>& put,
-                               const std::function<bool(void*,size_t)>& get,std::string* failedStage){
+                               const std::function<bool(void*,size_t)>& get,std::string* failedStage,
+                               const std::string* localConnectRequest=nullptr){
  bool auth=!c.user.empty();char hello[3]={5,1,(char)(auth?2:0)},reply[4];
  if(failedStage)*failedStage="socks5_greeting_write";
- if(!put(std::string(hello,3)))return false;
+ std::string greeting(hello, sizeof(hello));
+ if (localConnectRequest) greeting += *localConnectRequest;
+ if(!put(greeting))return false;
  if(failedStage)*failedStage="socks5_greeting_read";
  if(!get(reply,2))return false;
  if(reply[0]!=5||reply[1]!=(auth?2:0)){if(failedStage)*failedStage="socks5_greeting_rejected";errno=EACCES;return false;}
@@ -46,7 +57,7 @@ static bool socks5Authenticate(int fd,const Config& c,const std::function<bool(c
  return true;
 }
 bool handshake(int fd,const sockaddr* address,const Config& c,int timeoutMs,int* httpStatus,
-               const std::string* destinationHost,std::string* failedStage){
+               const std::string* destinationHost,std::string* failedStage,bool pipelineLocalConnect){
  if(httpStatus)*httpStatus=0;
  if(failedStage)*failedStage="handshake_start";
  long long end=now()+timeoutMs;
@@ -102,14 +113,19 @@ bool handshake(int fd,const sockaddr* address,const Config& c,int timeoutMs,int*
  }
  if(c.type!=1){if(failedStage)*failedStage="proxy_type_invalid";errno=EINVAL;return false;}
  char reply[4];
- if(!socks5Authenticate(fd,c,put,get,failedStage))return false;
  std::string request("\5\1\0",3);
  if(useDomain){request+=(char)3;request+=(char)target.size();request+=target;}
  else if(address->sa_family==AF_INET){request+=(char)1;request.append((char*)&((const sockaddr_in*)address)->sin_addr,4);}
  else {request+=(char)4;request.append((char*)&((const sockaddr_in6*)address)->sin6_addr,16);}
  request+=(char)(port>>8);request+=(char)port;
- if(failedStage)*failedStage="socks5_target_connect_write";
- if(!put(request))return false;
+ // The embedded mixed listener buffers input. Its no-auth method is known before
+ // negotiation, so it can receive both frames in a single loopback write.
+ const bool pipeline = pipelineLocalConnect && c.user.empty();
+ if(!socks5Authenticate(fd,c,put,get,failedStage,pipeline ? &request : nullptr))return false;
+ if (!pipeline) {
+  if(failedStage)*failedStage="socks5_target_connect_write";
+  if(!put(request))return false;
+ }
  if(failedStage)*failedStage="socks5_target_connect_reply";
  if(!get(reply,4))return false;
  if(reply[0]!=5||reply[2]!=0){if(failedStage)*failedStage="socks5_target_connect_reply_invalid";errno=EPROTO;return false;}

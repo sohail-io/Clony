@@ -1,6 +1,10 @@
 package com.clony
 
 import java.util.Locale
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -40,7 +44,7 @@ import top.niunaijun.blackbox.core.CloneNetworkIdentityStore
 
 internal data class CloneHardwareIdentitySettings(
     val hideCpuGpuInfo: Boolean = false,
-    val randomizeBatteryLevel: Boolean = false
+    val randomizeBatteryLevel: Boolean = true,
 ) {
     fun toStoreOptions() = CloneHardwareIdentityStore.Options(hideCpuGpuInfo, randomizeBatteryLevel)
 
@@ -63,7 +67,8 @@ internal data class CloneNetworkIdentitySettings(
     val simCountryIso: String = "",
     val simOperatorCode: String = "",
     val matchProxyRegion: Boolean = false,
-    val proxyCountryIso: String = ""
+    val proxyCountryIso: String = "",
+    val activeGps: String = ""
 ) {
     fun toStoreOptions() = CloneNetworkIdentityStore.Options(
         changeTelephonyIds,
@@ -77,7 +82,8 @@ internal data class CloneNetworkIdentitySettings(
         simCountryIso,
         simOperatorCode,
         matchProxyRegion,
-        proxyCountryIso
+        proxyCountryIso,
+        activeGps
     )
 
     companion object {
@@ -92,7 +98,8 @@ internal data class CloneNetworkIdentitySettings(
             simCountryIso = options.simCountryIso,
             simOperatorCode = options.simOperatorCode,
             matchProxyRegion = options.matchProxyRegion,
-            proxyCountryIso = options.proxyCountryIso
+            proxyCountryIso = options.proxyCountryIso,
+            activeGps = options.activeGps
         )
     }
 }
@@ -162,6 +169,8 @@ internal fun IdentityTrackingOperationsScreen(
 
 @Composable
 internal fun DeviceProfileHardwareScreen(
+    simulationPackage: String,
+    simulationUser: Int?,
     appLabel: String,
     editingCloneName: String?,
     settings: CloneHardwareIdentitySettings,
@@ -181,6 +190,9 @@ internal fun DeviceProfileHardwareScreen(
                     "Set hardware privacy defaults for new $appLabel copies. Existing copies keep their saved settings."
                 }
             )
+        }
+        if (simulationUser != null) {
+            item { SignalCheckSimulationSettings(simulationPackage, simulationUser) }
         }
         item { IdentityGroupHeading("Hardware details") }
         item {
@@ -269,11 +281,16 @@ internal fun ConnectionOperatorInfoScreen(
     settings: CloneNetworkIdentitySettings,
     onSettingsChange: (CloneNetworkIdentitySettings) -> Unit
 ) {
-    val simProfiles = remember { SimProfileDirectory.allProfiles() }
-    val selectedSimProfile = remember(settings.simCountryIso, simProfiles) {
-        SimProfileDirectory.findByIso(settings.simCountryIso)
+    val context = LocalContext.current
+    val countries = SimProfileDirectory.countries
+    val selectedCountry = remember(settings.simCountryIso) {
+        countries.firstOrNull { it.iso.equals(settings.simCountryIso.trim(), ignoreCase = true) }
+    }
+    val selectedSimProfile = selectedCountry?.carrier?.takeIf {
+        it.carrierName == settings.simCarrierName && it.operatorCode == settings.simOperatorCode
     }
     var showSimProfilePicker by remember { mutableStateOf(false) }
+    var showNetworkCodes by remember(selectedCountry?.iso) { mutableStateOf(false) }
     var enableProfileAfterPick by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -296,7 +313,9 @@ internal fun ConnectionOperatorInfoScreen(
             IdentityStatusCard(
                 title = "SIM and network country",
                 description = if (settings.simulateSimProfile && selectedSimProfile != null) {
-                    "This copy reports ${selectedSimProfile.countryName}, ${selectedSimProfile.carrierName}, MCC/MNC ${selectedSimProfile.operatorCode}, a phone number, a ready SIM state, and synthetic SIM identifiers."
+                    "This copy reports ${selectedSimProfile.countryName}, ${selectedSimProfile.carrierName}, MCC/MNC ${selectedSimProfile.operatorCode}, a phone number, a ready SIM state, and synthetic SIM identifiers. Its time zone follows the selected SIM country."
+                } else if (settings.simulateSimProfile && selectedCountry != null) {
+                    "This copy reports ${selectedCountry.name} (${selectedCountry.iso.uppercase(Locale.ROOT)}) as its SIM and network country, and uses a matching time zone."
                 } else if (settings.simulateSimProfile) {
                     "The saved SIM profile is not in the current catalog. Choose a supported country to continue."
                 } else if (settings.matchProxyRegion) {
@@ -305,7 +324,7 @@ internal fun ConnectionOperatorInfoScreen(
                     "This copy reports the device's SIM and network country."
                 },
                 status = when {
-                    settings.simulateSimProfile && selectedSimProfile != null -> "Simulated"
+                    settings.simulateSimProfile && selectedCountry != null -> "Simulated"
                     settings.simulateSimProfile -> "Choose country"
                     settings.matchProxyRegion -> "Proxy matched"
                     else -> "Device region"
@@ -317,15 +336,15 @@ internal fun ConnectionOperatorInfoScreen(
             IdentityToggleCard(
                 title = "Simulate SIM profile",
                 description = if (settings.simulateSimProfile && selectedSimProfile != null) {
-                    "Report the carrier, country, MCC/MNC, SPN, phone number, and ready SIM state. IMSI, ICCID, and IMEI are synthetic. GPS and proxy routing stay unchanged."
+                    "Report the carrier, country, MCC/MNC, SPN, phone number, and ready SIM state. IMSI, ICCID, and IMEI are synthetic. The time zone follows the SIM country; GPS and proxy routing stay unchanged."
                 } else {
-                    "Choose a country to use its largest mobile carrier by subscribers. GPS and proxy routing stay unchanged."
+                    "Choose the SIM and network country. When enabled, the time zone follows that country. Countries with a bundled carrier also provide carrier details."
                 },
                 checked = settings.simulateSimProfile,
                 onCheckedChange = { enabled ->
                     if (!enabled) {
                         onSettingsChange(settings.copy(simulateSimProfile = false))
-                    } else if (selectedSimProfile != null) {
+                    } else if (selectedCountry != null) {
                         onSettingsChange(settings.copy(simulateSimProfile = true))
                     } else {
                         enableProfileAfterPick = true
@@ -337,12 +356,36 @@ internal fun ConnectionOperatorInfoScreen(
         item {
             DetailActionCard(
                 title = "Country and carrier",
-                description = selectedSimProfile?.let {
-                    "${it.carrierName} · MCC/MNC ${it.operatorCode}"
-                } ?: "Choose a supported country and Clony will select its leading carrier.",
-                value = selectedSimProfile?.countryName ?: "Choose",
+                description = selectedCountry?.details ?: "Choose the country reported by this copy.",
+                value = selectedCountry?.name ?: "Choose",
                 onClick = { showSimProfilePicker = true }
             )
+        }
+        item {
+            DetailActionCard(
+                title = "Clony permissions",
+                description = "Manage the Android permissions shared by apps running inside Clony.",
+                value = "Open settings",
+                onClick = {
+                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null)))
+                }
+            )
+        }
+        item(key = "mock-gps-${selectedCountry?.iso.orEmpty()}") {
+            MockGpsControl(selectedCountry?.let { simRegionLocations[it.iso] }, settings.activeGps) {
+                onSettingsChange(settings.copy(activeGps = it))
+            }
+        }
+        if (selectedCountry != null) {
+            item {
+                DetailActionCard(
+                    title = "MCC/MNC reference",
+                    description = "Look up mobile network codes for ${selectedCountry.name}.",
+                    value = "View",
+                    onClick = { showNetworkCodes = true }
+                )
+            }
         }
         item {
             IdentityToggleCard(
@@ -362,20 +405,45 @@ internal fun ConnectionOperatorInfoScreen(
         }
     }
 
+    if (showNetworkCodes && selectedCountry != null) {
+        val groups = countryNetworkCodes[selectedCountry.iso].orEmpty()
+        AlertDialog(
+            onDismissRequest = { showNetworkCodes = false },
+            title = { Text("${selectedCountry.name} network codes") },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (groups.isEmpty()) {
+                        item { Text("No operational or allocated MCC/MNC pair is listed for this country in the bundled registry.") }
+                    }
+                    items(groups, key = NetworkCodeGroup::mcc) { group ->
+                        Column {
+                            Text("MCC ${group.mcc}", fontWeight = FontWeight.SemiBold)
+                            Text("MNC ${group.mncs}")
+                        }
+                    }
+                    item { Text("Source: MCC-MNC.dev · CC BY-SA 4.0", style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showNetworkCodes = false }) { Text("Close") }
+            }
+        )
+    }
+
     if (showSimProfilePicker) {
         SimProfilePickerDialog(
-            profiles = simProfiles,
+            countries = SimProfileDirectory.pickerCountries,
             onDismiss = {
                 showSimProfilePicker = false
                 enableProfileAfterPick = false
             },
-            onSelect = { profile ->
+            onSelect = { country ->
                 onSettingsChange(
                     settings.copy(
                         simulateSimProfile = settings.simulateSimProfile || enableProfileAfterPick,
-                        simCarrierName = profile.carrierName,
-                        simCountryIso = profile.countryIso,
-                        simOperatorCode = profile.operatorCode
+                        simCarrierName = country.carrier?.carrierName.orEmpty(),
+                        simCountryIso = country.iso,
+                        simOperatorCode = country.carrier?.operatorCode.orEmpty()
                     )
                 )
                 showSimProfilePicker = false
@@ -387,18 +455,17 @@ internal fun ConnectionOperatorInfoScreen(
 
 @Composable
 private fun SimProfilePickerDialog(
-    profiles: List<SimCarrierProfile>,
+    countries: List<SimCountryOption>,
     onDismiss: () -> Unit,
-    onSelect: (SimCarrierProfile) -> Unit
+    onSelect: (SimCountryOption) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    val filteredProfiles = remember(query, profiles) {
-        val normalizedQuery = query.trim().lowercase(Locale.ROOT)
-        if (normalizedQuery.isEmpty()) profiles
-        else profiles.filter { profile ->
-            profile.countryName.lowercase(Locale.ROOT).contains(normalizedQuery) ||
-                profile.countryIso.contains(normalizedQuery, ignoreCase = true) ||
-                profile.carrierName.lowercase(Locale.ROOT).contains(normalizedQuery)
+    val filteredCountries = remember(query, countries) {
+        val term = query.trim()
+        countries.filter { country ->
+            country.name.contains(term, ignoreCase = true) ||
+                country.iso.contains(term, ignoreCase = true) ||
+                country.carrier?.carrierName?.contains(term, ignoreCase = true) == true
         }
     }
 
@@ -415,7 +482,7 @@ private fun SimProfilePickerDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                    if (filteredProfiles.isEmpty()) {
+                    if (filteredCountries.isEmpty()) {
                         item {
                             Text(
                                 "No supported country matches that search.",
@@ -425,9 +492,9 @@ private fun SimProfilePickerDialog(
                             )
                         }
                     } else {
-                        items(filteredProfiles, key = SimCarrierProfile::countryIso) { profile ->
+                        items(filteredCountries, key = SimCountryOption::iso) { country ->
                             TextButton(
-                                onClick = { onSelect(profile) },
+                                onClick = { onSelect(country) },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
@@ -435,11 +502,11 @@ private fun SimProfilePickerDialog(
                                     verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Text(
-                                        "${profile.countryName} (${profile.countryIso.uppercase(Locale.ROOT)})",
+                                        "${country.name} (${country.iso.uppercase(Locale.ROOT)})",
                                         style = MaterialTheme.typography.titleSmall
                                     )
                                     Text(
-                                        "${profile.carrierName} · ${profile.operatorCode}",
+                                        country.details,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

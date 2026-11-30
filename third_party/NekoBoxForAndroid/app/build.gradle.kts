@@ -40,7 +40,7 @@ android {
 
 dependencies {
     // Clony already builds and packages this NekoBox-derived core in :proxy-engine.
-    compileOnly(files(rootProject.file("proxy-engine/build/embedded/libcore.aar")))
+    compileOnly(files(rootProject.file("proxy-engine/libs/nekobox-1.4.2-country-overlay.aar")))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -83,6 +83,3 @@ dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 }
 
-tasks.named("preBuild").configure {
-    dependsOn(":proxy-engine:buildEmbeddedCore")
-}

@@ -12,6 +12,8 @@ public class AppConfig implements Parcelable {
 
     public String packageName;
     public String processName;
+    /** Distinguishes Android isolated service instances that share a manifest process name. */
+    public String processInstanceName;
     public int bpid;
     public int buid;
     public int uid;
@@ -30,6 +32,7 @@ public class AppConfig implements Parcelable {
         Bundle bundle = new Bundle();
         bundle.putString("packageName", packageName);
         bundle.putString("processName", processName);
+        bundle.putString("processInstanceName", processInstanceName);
         bundle.putInt("bpid", bpid);
         bundle.putInt("buid", buid);
         bundle.putInt("uid", uid);
@@ -49,6 +52,7 @@ public class AppConfig implements Parcelable {
         AppConfig config = new AppConfig();
         config.packageName = bundle.getString("packageName");
         config.processName = bundle.getString("processName");
+        config.processInstanceName = bundle.getString("processInstanceName");
         config.bpid = bundle.getInt("bpid", -1);
         config.buid = bundle.getInt("buid");
         config.uid = bundle.getInt("uid");
@@ -73,6 +77,7 @@ public class AppConfig implements Parcelable {
     public void writeToParcel(Parcel dest, int flags) {
         dest.writeString(this.packageName);
         dest.writeString(this.processName);
+        dest.writeString(this.processInstanceName);
         dest.writeInt(this.bpid);
         dest.writeInt(this.buid);
         dest.writeInt(this.uid);
@@ -93,6 +98,7 @@ public class AppConfig implements Parcelable {
     protected AppConfig(Parcel in) {
         this.packageName = in.readString();
         this.processName = in.readString();
+        this.processInstanceName = in.readString();
         this.bpid = in.readInt();
         this.buid = in.readInt();
         this.uid = in.readInt();

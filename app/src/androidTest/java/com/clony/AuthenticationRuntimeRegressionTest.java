@@ -215,17 +215,19 @@ public class AuthenticationRuntimeRegressionTest {
         BlackBoxCore runtime = BlackBoxCore.get();
         boolean found = false;
         for (BUserInfo user : runtime.getUsers()) {
-            if (!runtime.isInstalled("com.zhiliaoapp.musically", user.id)) continue;
-            android.content.pm.PackageInfo packageInfo = runtime.getBPackageManager()
-                    .getPackageInfo("com.zhiliaoapp.musically", 0, user.id);
-            assertNotNull(packageInfo);
-            assertNotNull(packageInfo.applicationInfo);
-            int virtualUid = top.niunaijun.blackbox.fake.service.IPackageManagerProxy.GetPackageUid
-                    .virtualPackageUid(packageInfo);
-            assertEquals(packageInfo.applicationInfo.uid, virtualUid);
-            assertNotEquals("The clone must not report Clony's host UID",
-                    BlackBoxCore.getHostUid(), virtualUid);
-            found = true;
+            for (String pkg : new String[]{"com.zhiliaoapp.musically", "com.ss.android.ugc.trill"}) {
+                if (!runtime.isInstalled(pkg, user.id)) continue;
+                android.content.pm.PackageInfo packageInfo = runtime.getBPackageManager()
+                        .getPackageInfo(pkg, 0, user.id);
+                assertNotNull(packageInfo);
+                assertNotNull(packageInfo.applicationInfo);
+                int virtualUid = top.niunaijun.blackbox.fake.service.IPackageManagerProxy.GetPackageUid
+                        .virtualPackageUid(packageInfo);
+                assertEquals(packageInfo.applicationInfo.uid, virtualUid);
+                assertNotEquals("The clone must not report Clony's host UID",
+                        BlackBoxCore.getHostUid(), virtualUid);
+                found = true;
+            }
         }
         assertTrue("Expected the saved TikTok clone to remain installed", found);
     }

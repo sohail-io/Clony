@@ -73,6 +73,7 @@ import top.niunaijun.blackbox.core.CloneFingerprintStore;
 import top.niunaijun.blackbox.core.CloneDeviceModelStore;
 import top.niunaijun.blackbox.core.CloneBuildPropsStore;
 import top.niunaijun.blackbox.core.CloneNetworkIdentityStore;
+import top.niunaijun.blackbox.core.CloneSimTimeZone;
 import top.niunaijun.blackbox.core.env.VirtualRuntime;
 import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.entity.AppConfig;
@@ -225,6 +226,15 @@ public class BActivityThread extends IBActivityThread.Stub {
             if (this.mAppConfig != null) {
                 return;
             }
+            CloneNetworkIdentityStore.Options feedIdentity = CloneNetworkIdentityStore.read(
+                    BlackBoxCore.getContext(), appConfig.packageName, appConfig.userId);
+            String simulatedTimeZone = CloneSimTimeZone.apply(feedIdentity);
+            if (simulatedTimeZone != null) {
+                Log.i("ClonyCloneIdentity", "event=sim_profile_timezone_applied package="
+                        + appConfig.packageName + " userId=" + appConfig.userId
+                        + " country=" + feedIdentity.simCountryIso.toUpperCase(java.util.Locale.ROOT)
+                        + " time_zone=" + simulatedTimeZone);
+            }
             long proxyConfigureStarted = SystemClock.elapsedRealtime();
             Log.i("ClonyCloneProxy", "event=proxy_configure_begin package=" + appConfig.packageName
                     + " userId=" + appConfig.userId + " type=" + appConfig.proxyType);
@@ -254,8 +264,14 @@ public class BActivityThread extends IBActivityThread.Stub {
                     throw new IllegalStateException("Proxy engine initialization failed; direct fallback refused", error);
                 }
             }
+            // These apps use local Android IPC during startup. Their network stacks
+            // can use proxied TCP with Internet datagram sockets disabled.
+            boolean relayUdp = nativeProxyType == 1
+                    && !"com.zhiliaoapp.musically".equals(appConfig.packageName)
+                    && !"com.ss.android.ugc.trill".equals(appConfig.packageName)
+                    && !"com.android.chrome".equals(appConfig.packageName);
             if (!NativeCore.configureProxy(nativeProxyType, nativeProxyHost, nativeProxyPort,
-                    nativeProxyUser, nativeProxyPassword, nativeProxyType == 1)) {
+                    nativeProxyUser, nativeProxyPassword, relayUdp)) {
                 android.util.Log.e("ClonyCloneProxy", "event=proxy_configure result=failure"
                         + " package=" + appConfig.packageName + " userId=" + appConfig.userId
                         + " elapsed_ms=" + (SystemClock.elapsedRealtime() - proxyConfigureStarted)
@@ -268,8 +284,6 @@ public class BActivityThread extends IBActivityThread.Stub {
                     + " transport=" + (appConfig.proxyType == 0 ? "direct" : "sing_box_local_socks")
                     + " elapsed_ms=" + (SystemClock.elapsedRealtime() - proxyConfigureStarted)
                     + " endpoint_or_credentials_logged=false");
-            CloneNetworkIdentityStore.Options feedIdentity = CloneNetworkIdentityStore.read(
-                    BlackBoxCore.getContext(), appConfig.packageName, appConfig.userId);
             int locationPattern = BLocationManager.get().getPattern(appConfig.userId, appConfig.packageName);
             Log.i("ClonyCloneIdentity", "event=clone_feed_identity_loaded package=" + appConfig.packageName
                     + " userId=" + appConfig.userId

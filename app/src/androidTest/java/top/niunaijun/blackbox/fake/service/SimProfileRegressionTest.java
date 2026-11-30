@@ -12,6 +12,7 @@ import org.junit.runner.RunWith;
 import java.util.UUID;
 
 import top.niunaijun.blackbox.core.CloneNetworkIdentityStore;
+import top.niunaijun.blackbox.core.CloneSimTimeZone;
 import top.niunaijun.blackbox.fake.service.VirtualDeviceIdentity;
 
 import static org.junit.Assert.assertEquals;
@@ -49,6 +50,29 @@ public class SimProfileRegressionTest {
     }
 
     @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 35, maxSdkVersion = 36)
+    public void japanProfileCreatesReadableSubscriptionWithoutAnExistingSim() {
+        CloneNetworkIdentityStore.Options japan = options(true, false, false, "NTT DOCOMO", "jp", "44010", "");
+        android.telephony.SubscriptionInfo info = ISubProxy.createSimulatedSubscription(japan, 1, 0, "", "");
+        assertEquals("jp", info.getCountryIso());
+        assertEquals("NTT DOCOMO", info.getCarrierName().toString());
+        assertEquals("440", info.getMccString());
+        assertEquals("10", info.getMncString());
+    }
+
+    @Test
+    public void countryOnlySelectionOverridesCountryWithoutActivatingCarrierIdentity() {
+        CloneNetworkIdentityStore.Options selected = options(true, false, true, "", "sg", "", "ca");
+        assertEquals("sg", ITelephonyManagerProxy.operatorStringOverride(selected, "getSimCountryIsoForPhone"));
+        assertEquals("sg", ITelephonyManagerProxy.operatorStringOverride(selected, "getNetworkCountryIsoForSubscriber"));
+        assertFalse(ITelephonyManagerProxy.isSimProfileActive(selected));
+        assertEquals("", ITelephonyManagerProxy.operatorStringOverride(selected, "getNetworkOperator"));
+        assertEquals(1, ITelephonyManagerProxy.simStateOverride(selected, 1));
+        CloneNetworkIdentityStore.Options disabled = options(false, false, true, "", "sg", "", "ca");
+        assertEquals("ca", ITelephonyManagerProxy.operatorStringOverride(disabled, "getSimCountryIsoForPhone"));
+    }
+
+    @Test
     public void disabledProfileKeepsProxyCountryBehaviorAndNormalDefaults() {
         CloneNetworkIdentityStore.Options proxyMatched = options(
                 false, false, true, "T-Mobile", "us", "310120", "ca");
@@ -75,6 +99,28 @@ public class SimProfileRegressionTest {
         assertEquals("T-Mobile", ITelephonyManagerProxy.operatorStringOverride(options, "getSimOperatorName"));
         assertTrue(ITelephonyManagerProxy.shouldSuppressCellDetails(options));
         assertFalse(ITelephonyManagerProxy.shouldSuppressPhoneNumber(options));
+    }
+
+    @Test
+    public void enabledSimProfileUsesSelectedCountryTimeZoneInTheCurrentProcess() {
+        assertEquals("Europe/Berlin", CloneSimTimeZone.timeZoneIdForCountry("de"));
+        assertNull(CloneSimTimeZone.timeZoneIdForCountry("not-a-country"));
+
+        String originalTimeZone = java.util.TimeZone.getDefault().getID();
+        try {
+            CloneNetworkIdentityStore.Options germany = options(
+                    true, false, false, "Telekom", "de", "26201", "");
+            assertEquals("Europe/Berlin", CloneSimTimeZone.apply(germany));
+            assertEquals("Europe/Berlin", java.util.TimeZone.getDefault().getID());
+            assertEquals("Europe/Berlin", android.icu.util.TimeZone.getDefault().getID());
+
+            CloneNetworkIdentityStore.Options disabled = options(
+                    false, false, false, "Telekom", "de", "26201", "");
+            assertNull(CloneSimTimeZone.apply(disabled));
+            assertEquals(originalTimeZone, java.util.TimeZone.getDefault().getID());
+        } finally {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(originalTimeZone));
+        }
     }
 
     @Test

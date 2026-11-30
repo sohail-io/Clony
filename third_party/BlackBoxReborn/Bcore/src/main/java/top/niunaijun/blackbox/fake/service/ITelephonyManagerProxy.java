@@ -167,6 +167,12 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
                 && (options.hideSimOperatorInfo || options.matchProxyRegion);
     }
 
+    static boolean isCountryOnlyProfile(CloneNetworkIdentityStore.Options options) {
+        return options != null && options.simulateSimProfile
+                && options.simCarrierName.isEmpty() && options.simOperatorCode.isEmpty()
+                && options.simCountryIso.matches("[a-zA-Z]{2}");
+    }
+
     static boolean isSimProfileActive(CloneNetworkIdentityStore.Options options) {
         return options != null && options.simulateSimProfile
                 && options.simCountryIso.matches("(?i)[a-z]{2}")
@@ -223,6 +229,9 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
             return "";
         }
 
+        if (normalizedMethod.contains("countryiso") && isCountryOnlyProfile(options)) {
+            return options.simCountryIso.toLowerCase(java.util.Locale.ROOT);
+        }
         if (options.hideSimOperatorInfo) return "";
 
         if (options.matchProxyRegion) {

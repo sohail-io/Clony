@@ -67,6 +67,7 @@ import io.nekohasekai.sagernet.database.ProfileManager
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
+import io.nekohasekai.sagernet.fmt.http.HttpBean
 import io.nekohasekai.sagernet.fmt.socks.SOCKSBean
 import io.nekohasekai.sagernet.ui.VpnRequestActivity
 import kotlinx.coroutines.Dispatchers
@@ -262,14 +263,6 @@ fun NekoBoxTabScreen(modifier: Modifier = Modifier) {
             return
         }
 
-        val bean = SOCKSBean().apply {
-            serverAddress = endpoint.host
-            serverPort = endpoint.port
-            username = endpoint.username
-            password = endpoint.password
-            protocol = SOCKSBean.PROTOCOL_SOCKS5
-            this.name = name
-        }
         isSaving = true
         dialogError = null
         scope.launch {
@@ -295,15 +288,29 @@ fun NekoBoxTabScreen(modifier: Modifier = Modifier) {
                     if (duplicateAddress) {
                         error("A proxy with this address already exists.")
                     }
-                    val warning = probeCloneProxy(
-                        CloneProxyConfig(
-                            1,
-                            endpoint.host,
-                            endpoint.port,
-                            endpoint.username,
-                            endpoint.password
-                        )
-                    )
+                    val config = CloneProxyConfig(1, endpoint.host, endpoint.port, endpoint.username, endpoint.password)
+                    val (bean, warning) = try {
+                        val udpWarning = probeCloneProxy(config)
+                        SOCKSBean().apply {
+                            protocol = SOCKSBean.PROTOCOL_SOCKS5
+                            username = endpoint.username
+                            password = endpoint.password
+                        } to udpWarning
+                    } catch (socksFailure: java.io.IOException) {
+                        val http = CloneProxyConfig(2, config.host, config.port, config.username, config.password)
+                        try {
+                            probeCloneProxy(http)
+                        } catch (httpFailure: java.io.IOException) {
+                            throw java.io.IOException("SOCKS5 and HTTP CONNECT both failed. ${socksFailure.message} ${httpFailure.message}", httpFailure)
+                        }
+                        HttpBean().apply {
+                            username = endpoint.username
+                            password = endpoint.password
+                        } to null
+                    }
+                    bean.serverAddress = endpoint.host
+                    bean.serverPort = endpoint.port
+                    bean.name = name
                     ProfileManager.createProfile(selectedGroupId, bean)
                     warning
                 }

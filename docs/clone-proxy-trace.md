@@ -16,7 +16,7 @@ For HTTP CONNECT, expected events include:
 - `event=tcp_route result=tunneled ... destination_port=443`
 - UDP send and receive hooks are disabled; no UDP route event is expected.
 
-For SOCKS5, UDP/QUIC relay is always enabled. Expected events include:
+For the TikTok package `com.zhiliaoapp.musically`, Clony uses SOCKS5 over TCP and declines internet datagram sockets so Android rendering IPC can use its original socket functions. Look for `transport=socks5_tcp` and successful TCP tunnel events. Other SOCKS5 copies use the UDP/QUIC relay. Expected events include:
 
 - `event=proxy_configure result=success transport=socks5_tcp_udp`
 - `event=dns_route result=remote_resolution transport=socks5_domain` when the clone resolves a public hostname

@@ -15,6 +15,7 @@ import android.util.Log;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -37,7 +38,7 @@ public class ActiveServices {
     private static final String CHROMIUM_JAVA_SANDBOX_SERVICE_PREFIX =
             "org.chromium.content.app.SandboxedProcessService";
 
-    private final Map<Intent.FilterComparison, RunningServiceRecord> mRunningServiceRecords = new HashMap<>();
+    private final Map<ServiceKey, RunningServiceRecord> mRunningServiceRecords = new HashMap<>();
     private final Map<IBinder, RunningServiceRecord> mRunningTokens = new HashMap<>();
     private final Map<IBinder, ConnectedServiceRecord> mConnectedServices = new HashMap<>();
 
@@ -55,7 +56,8 @@ public class ActiveServices {
         runningServiceRecord.mServiceInfo = serviceInfo;
 
         runningServiceRecord.getAndIncrementStartId();
-        final Intent stubServiceIntent = createStubServiceIntent(intent, serviceInfo, processRecord, runningServiceRecord);
+        final Intent stubServiceIntent = createStubServiceIntent(
+                intent, serviceInfo, processRecord, runningServiceRecord, null);
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -69,9 +71,13 @@ public class ActiveServices {
     }
 
     public int stopService(Intent intent, String resolvedType, int userId) {
+        return stopService(intent, resolvedType, userId, null);
+    }
+
+    private int stopService(Intent intent, String resolvedType, int userId, String processInstanceName) {
 
         synchronized (mRunningServiceRecords) {
-            RunningServiceRecord runningServiceRecord = findRunningServiceRecord(intent);
+            RunningServiceRecord runningServiceRecord = findRunningServiceRecord(intent, processInstanceName);
             if (runningServiceRecord == null) {
                 return 0;
             }
@@ -84,7 +90,11 @@ public class ActiveServices {
             if (resolveInfo == null)
                 return 0;
             ServiceInfo serviceInfo = resolveInfo.serviceInfo;
-            ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(serviceInfo.packageName, serviceInfo.processName, userId, -1, Binder.getCallingPid());
+            boolean isolatedProcess = (serviceInfo.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0;
+            String isolatedInstance = isolatedProcess ? processInstanceName : null;
+            ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(
+                    serviceInfo.packageName, serviceInfo.processName, userId, -1,
+                    Binder.getCallingPid(), isolatedInstance);
             if (processRecord == null) {
                 return 0;
             }
@@ -97,15 +107,28 @@ public class ActiveServices {
     }
 
     public Intent bindService(Intent intent, final IBinder binder, String resolvedType, int userId) {
+        return bindService(intent, binder, resolvedType, userId, null);
+    }
+
+    public Intent bindService(Intent intent, final IBinder binder, String resolvedType, int userId,
+                              String processInstanceName) {
         ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
         if (resolveInfo == null)
             return intent;
         ServiceInfo serviceInfo = resolveInfo.serviceInfo;
+        boolean isolatedProcess = (serviceInfo.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0;
+        String isolatedInstance = isolatedProcess ? processInstanceName : null;
+        if (processInstanceName != null) {
+            Log.i(TAG, "service_instance_route package=" + serviceInfo.packageName
+                    + " isolated=" + isolatedProcess
+                    + " instance=" + processInstanceName
+                    + " result=" + (isolatedInstance == null ? "shared" : "separate_process"));
+        }
         ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(
                 serviceInfo.packageName,
                 serviceInfo.processName,
                 userId,
-                -1, Binder.getCallingPid());
+                -1, Binder.getCallingPid(), isolatedInstance);
 
         if (processRecord == null) {
             throw new RuntimeException("Unable to create " + serviceInfo.name);
@@ -113,7 +136,7 @@ public class ActiveServices {
 
         RunningServiceRecord runningServiceRecord;
         synchronized (mRunningServiceRecords) {
-            runningServiceRecord = getOrCreateRunningServiceRecord(intent);
+            runningServiceRecord = getOrCreateRunningServiceRecord(intent, isolatedInstance);
             runningServiceRecord.mServiceInfo = serviceInfo;
 
             if (binder != null) {
@@ -136,6 +159,7 @@ public class ActiveServices {
                     }
                     connectedService.mIBinder = binder;
                     connectedService.mIntent = intent;
+                    connectedService.mInstanceName = isolatedInstance;
                     mConnectedServices.put(binder, connectedService);
                 }
 
@@ -145,7 +169,7 @@ public class ActiveServices {
                 runningServiceRecord.mConnectedServiceRecord = connectedService;
             }
         }
-        return createStubServiceIntent(intent, serviceInfo, processRecord, runningServiceRecord);
+        return createStubServiceIntent(intent, serviceInfo, processRecord, runningServiceRecord, isolatedInstance);
     }
 
     public void unbindService(IBinder binder, int userId) {
@@ -153,7 +177,8 @@ public class ActiveServices {
         if (connectedService == null) {
             return;
         }
-        RunningServiceRecord runningServiceRecord = getOrCreateRunningServiceRecord(connectedService.mIntent);
+        RunningServiceRecord runningServiceRecord = getOrCreateRunningServiceRecord(
+                connectedService.mIntent, connectedService.mInstanceName);
         runningServiceRecord.mConnectedServiceRecord = null;
         runningServiceRecord.mBindCount.decrementAndGet();
         mConnectedServices.remove(binder);
@@ -162,7 +187,7 @@ public class ActiveServices {
     public void stopServiceToken(ComponentName className, IBinder token, int userId) {
         RunningServiceRecord runningServiceByToken = findRunningServiceByToken(token);
         if (runningServiceByToken != null) {
-            stopService(runningServiceByToken.mIntent, null, userId);
+            stopService(runningServiceByToken.mIntent, null, userId, runningServiceByToken.mInstanceName);
         }
     }
 
@@ -173,14 +198,16 @@ public class ActiveServices {
         if (proxyIntent == null)
             return;
         ProxyServiceRecord proxyServiceRecord = ProxyServiceRecord.create(proxyIntent);
+        String processInstanceName = proxyServiceRecord.mInstanceName;
         if (proxyServiceRecord.mServiceIntent != null) {
             proxyIntent = proxyServiceRecord.mServiceIntent;
         }
-        RunningServiceRecord remove = mRunningServiceRecords.remove(new Intent.FilterComparison(proxyIntent));
+        RunningServiceRecord remove = mRunningServiceRecords.remove(new ServiceKey(proxyIntent, processInstanceName));
         if (remove != null) {
             mRunningTokens.remove(remove);
             mConnectedServices.values().removeIf(connection ->
-                    new Intent.FilterComparison(connection.mIntent).equals(new Intent.FilterComparison(remove.mIntent)));
+                    new Intent.FilterComparison(connection.mIntent).equals(new Intent.FilterComparison(remove.mIntent))
+                            && Objects.equals(connection.mInstanceName, remove.mInstanceName));
         }
     }
 
@@ -190,7 +217,8 @@ public class ActiveServices {
         ProxyServiceRecord proxyServiceRecord = ProxyServiceRecord.create(proxyIntent);
         ComponentName component = proxyServiceRecord.mServiceIntent.getComponent();
 
-        RunningServiceRecord runningServiceRecord = findRunningServiceRecord(proxyServiceRecord.mServiceIntent);
+        RunningServiceRecord runningServiceRecord = findRunningServiceRecord(
+                proxyServiceRecord.mServiceIntent, proxyServiceRecord.mInstanceName);
         if (runningServiceRecord == null)
             return null;
         UnbindRecord record = new UnbindRecord();
@@ -200,29 +228,39 @@ public class ActiveServices {
         return record;
     }
 
-    private Intent createStubServiceIntent(Intent targetIntent, ServiceInfo serviceInfo, ProcessRecord processRecord, RunningServiceRecord runningServiceRecord) {
+    private Intent createStubServiceIntent(Intent targetIntent, ServiceInfo serviceInfo, ProcessRecord processRecord,
+                                           RunningServiceRecord runningServiceRecord, String processInstanceName) {
         Intent stub = new Intent();
         ComponentName stubComp = new ComponentName(BlackBoxCore.getHostPkg(), ProxyManifest.getProxyService(processRecord.bpid));
         stub.setComponent(stubComp);
         stub.setAction(UUID.randomUUID().toString());
-        ProxyServiceRecord.saveStub(stub, targetIntent, serviceInfo, runningServiceRecord, processRecord.userId, runningServiceRecord.mStartId.get());
+        ProxyServiceRecord.saveStub(stub, targetIntent, serviceInfo, runningServiceRecord, processRecord.userId,
+                runningServiceRecord.mStartId.get(), processInstanceName);
         stub.putExtra(top.niunaijun.blackbox.entity.AppConfig.KEY, processRecord.getClientConfig().toBundle());
         return stub;
     }
 
     private RunningServiceRecord getOrCreateRunningServiceRecord(Intent intent) {
-        RunningServiceRecord runningServiceRecord = findRunningServiceRecord(intent);
+        return getOrCreateRunningServiceRecord(intent, null);
+    }
+
+    private RunningServiceRecord getOrCreateRunningServiceRecord(Intent intent, String processInstanceName) {
+        RunningServiceRecord runningServiceRecord = findRunningServiceRecord(intent, processInstanceName);
         if (runningServiceRecord == null) {
-            runningServiceRecord = new RunningServiceRecord();
+            runningServiceRecord = new RunningServiceRecord(processInstanceName);
             runningServiceRecord.mIntent = intent;
-            mRunningServiceRecords.put(new Intent.FilterComparison(intent), runningServiceRecord);
+            mRunningServiceRecords.put(new ServiceKey(intent, processInstanceName), runningServiceRecord);
             mRunningTokens.put(runningServiceRecord, runningServiceRecord);
         }
         return runningServiceRecord;
     }
 
     private RunningServiceRecord findRunningServiceRecord(Intent intent) {
-        return mRunningServiceRecords.get(new Intent.FilterComparison(intent));
+        return findRunningServiceRecord(intent, null);
+    }
+
+    private RunningServiceRecord findRunningServiceRecord(Intent intent, String processInstanceName) {
+        return mRunningServiceRecords.get(new ServiceKey(intent, processInstanceName));
     }
 
     private RunningServiceRecord findRunningServiceByToken(IBinder token) {
@@ -241,7 +279,8 @@ public class ActiveServices {
         RunningServiceInfo info = new RunningServiceInfo();
         for (RunningServiceRecord value : mRunningServiceRecords.values()) {
             ServiceInfo serviceInfo = value.mServiceInfo;
-            ProcessRecord processRecord = BProcessManagerService.get().findProcessRecord(callerPackage, serviceInfo.processName, userId);
+            ProcessRecord processRecord = BProcessManagerService.get().findProcessRecord(
+                    callerPackage, serviceInfo.processName, userId, value.mInstanceName);
             if (processRecord == null)
                 continue;
             ActivityManager.RunningServiceInfo runningServiceInfo = serviceInfoMap.get(processRecord.pid);
@@ -302,6 +341,7 @@ public class ActiveServices {
     }
 
     public static class RunningServiceRecord extends IEmpty.Stub {
+        final String mInstanceName;
         
         private final AtomicInteger mStartId = new AtomicInteger(1);
         private final AtomicInteger mBindCount = new AtomicInteger(0);
@@ -310,6 +350,10 @@ public class ActiveServices {
 
         private ServiceInfo mServiceInfo;
         private Intent mIntent;
+
+        RunningServiceRecord(String instanceName) {
+            mInstanceName = instanceName;
+        }
 
         public int getAndIncrementStartId() {
             return mStartId.getAndIncrement();
@@ -327,5 +371,29 @@ public class ActiveServices {
     public static class ConnectedServiceRecord {
         private IBinder mIBinder;
         private Intent mIntent;
+        private String mInstanceName;
+    }
+
+    private static final class ServiceKey {
+        private final Intent.FilterComparison mIntent;
+        private final String mInstanceName;
+
+        ServiceKey(Intent intent, String instanceName) {
+            mIntent = new Intent.FilterComparison(intent);
+            mInstanceName = instanceName;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) return true;
+            if (!(other instanceof ServiceKey)) return false;
+            ServiceKey key = (ServiceKey) other;
+            return mIntent.equals(key.mIntent) && Objects.equals(mInstanceName, key.mInstanceName);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(mIntent, mInstanceName);
+        }
     }
 }

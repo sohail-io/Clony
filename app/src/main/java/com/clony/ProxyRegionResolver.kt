@@ -133,6 +133,40 @@ internal object ProxyRegionResolver {
         }
     }
 
+    /** Times a fresh tunnel, verified TLS handshake and the first HTTPS response line. */
+    internal fun measureHttps(config: CloneProxyConfig, destination: String): Long {
+        val started = SystemClock.elapsedRealtime()
+        val trace = java.util.UUID.randomUUID().toString()
+        val addresses = InetAddress.getAllByName(config.resolvedHost.ifEmpty { config.host })
+        var lastError: IOException? = null
+        for (address in addresses) {
+            try {
+                Socket(java.net.Proxy.NO_PROXY).use { tunnel ->
+                    tunnel.connect(InetSocketAddress(address, config.port), 4000)
+                    tunnel.soTimeout = 5000
+                    if (config.type == 1) connectSocks5(tunnel, config, trace, destination, 443)
+                    else connectHttp(tunnel, config, trace, destination, 443)
+                    val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                    (factory.createSocket(tunnel, destination, 443, true) as SSLSocket).use { tls ->
+                        tls.soTimeout = 5000
+                        tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                        tls.startHandshake()
+                        val request = "HEAD / HTTP/1.1\r\nHost: $destination\r\nConnection: close\r\n\r\n"
+                        tls.outputStream.write(request.toByteArray(StandardCharsets.US_ASCII))
+                        tls.outputStream.flush()
+                        val line = readAsciiLine(tls.inputStream.buffered(), MAX_HEADER_BYTES)
+                        val status = line?.takeIf { it.startsWith("HTTP/1.") }?.split(' ')?.getOrNull(1)?.toIntOrNull()
+                        if (status !in 200..399) throw IOException("HTTPS test destination did not return a successful response.")
+                    }
+                }
+                return SystemClock.elapsedRealtime() - started
+            } catch (error: IOException) {
+                lastError = error
+            }
+        }
+        throw lastError ?: IOException("The proxy host has no reachable address.")
+    }
+
     private fun connectSocks5(
         socket: Socket,
         config: CloneProxyConfig,
