@@ -1,9 +1,12 @@
 package top.niunaijun.blackbox.utils;
 
+import android.app.Activity;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.res.Resources;
 import android.content.res.XmlResourceParser;
 import android.util.TypedValue;
+import android.view.ContextThemeWrapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -28,9 +31,11 @@ public final class PackedLayoutResources extends Resources {
 
     private final String mSourceDir;
     private final String mPackageName;
+    private final Resources mBase;
 
     private PackedLayoutResources(Resources base, String packageName, String sourceDir) {
         super(base.getAssets(), base.getDisplayMetrics(), base.getConfiguration());
+        mBase = base;
         mPackageName = packageName == null ? "unknown" : packageName;
         mSourceDir = sourceDir == null ? "" : sourceDir;
     }
@@ -54,13 +59,57 @@ public final class PackedLayoutResources extends Resources {
         }
     }
 
+    /**
+     * Activities can cache a Meta Resources subclass before the package Context is wrapped.
+     * Wrap that cached resource object too, while delegating regular lookups to it so the
+     * package's normal resource behavior (including Instagram's custom resource loader) stays
+     * intact.
+     */
+    public static void installForActivity(Activity activity) {
+        if (activity == null || activity.getResources() instanceof PackedLayoutResources) return;
+        try {
+            Resources activityResources = activity.getResources();
+            String sourceDir = activity.getApplicationInfo() == null
+                    ? null : activity.getApplicationInfo().sourceDir;
+            try (InputStream ignored = activityResources.getAssets().open("layouts.bin.spo")) {
+                PackedLayoutResources packed = new PackedLayoutResources(activityResources,
+                        activity.getPackageName(), sourceDir);
+                Context context = activity.getBaseContext();
+                while (context instanceof ContextWrapper) {
+                    Context next = ((ContextWrapper) context).getBaseContext();
+                    if (next == null || next == context) break;
+                    context = next;
+                }
+                if (context != null) {
+                    Object loadedApk = black.android.app.BRContextImpl.get(context).mPackageInfo();
+                    black.android.app.BRContextImpl.get(context)._set_mResources(packed);
+                    if (loadedApk != null) {
+                        black.android.app.BRLoadedApk.get(loadedApk)._set_mResources(packed);
+                    }
+                }
+                if (activity instanceof ContextThemeWrapper) {
+                    java.lang.reflect.Field resourcesField =
+                            ContextThemeWrapper.class.getDeclaredField("mResources");
+                    resourcesField.setAccessible(true);
+                    resourcesField.set(activity, packed);
+                }
+                Slog.i(TAG, "activity packed layout support installed package="
+                        + activity.getPackageName() + " activity=" + activity.getClass().getName()
+                        + " previous=" + activityResources.getClass().getName());
+            }
+        } catch (Throwable error) {
+            Slog.w(TAG, "could not install activity packed layout resources activity="
+                    + activity.getClass().getName(), error);
+        }
+    }
+
     @Override
     public XmlResourceParser getLayout(int id) throws NotFoundException {
         TypedValue value = new TypedValue();
-        super.getValue(id, value, true);
+        mBase.getValue(id, value, true);
         String packedPath = value.string == null ? null : value.string.toString();
         LayoutReference reference = parseReference(packedPath);
-        if (reference == null) return super.getLayout(id);
+        if (reference == null) return mBase.getLayout(id);
 
         try {
             byte[] bundle = getLayoutBundle();
@@ -95,6 +144,26 @@ public final class PackedLayoutResources extends Resources {
                     + " path=" + packedPath, error);
             throw new NotFoundException("Could not load packed layout " + safeResourceName(id)
                     + " from " + packedPath + ": " + error);
+        }
+    }
+
+    @Override
+    public CharSequence getText(int id) throws NotFoundException {
+        try {
+            return mBase.getText(id);
+        } catch (NotFoundException error) {
+            // This Instagram build has optional action-bar labels referenced by code but
+            // absent from its resource table. Keep those missing labels from aborting Activity
+            // creation, while leaving every other missing resource visible as an error.
+            if ("com.instagram.android".equals(mPackageName)
+                    && (id == 0x7f134b6c || id == 0x7f134a54)) {
+                StackTraceElement[] frames = Thread.currentThread().getStackTrace();
+                String callsite = frames.length > 4 ? frames[4].toString() : "unknown";
+                Slog.w(TAG, "missing Instagram string fallback id=0x"
+                        + Integer.toHexString(id) + " callsite=" + callsite);
+                return id == 0x7f134a54 ? "Back" : "";
+            }
+            throw error;
         }
     }
 
@@ -154,7 +223,7 @@ public final class PackedLayoutResources extends Resources {
 
     private String safeResourceName(int id) {
         try {
-            return getResourceName(id);
+            return mBase.getResourceName(id);
         } catch (NotFoundException ignored) {
             return "unknown";
         }
