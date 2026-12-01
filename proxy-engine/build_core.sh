@@ -84,13 +84,14 @@ fi
 mkdir -p "$(dirname "$OUTPUT_AAR")" "$CORE_DIR/.build"
 cd "$CORE_DIR"
 export GOBIND=gobind-matsuri
+# Use the NDK linker so libgojni LOAD and RELRO segments support 16 KB pages.
 "$GOPATH/bin/gomobile-matsuri" bind \
   -v \
   -target=android/arm,android/arm64 \
   -androidapi 24 \
   -cache "$(realpath .build)" \
   -trimpath \
-  -ldflags='-s -w' \
+  -ldflags='-s -w -linkmode=external -extldflags=-Wl,-z,max-page-size=16384,-z,common-page-size=16384' \
   -tags='with_conntrack,with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api' \
   -o "$OUTPUT_AAR" \
   .

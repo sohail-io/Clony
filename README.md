@@ -7,38 +7,30 @@ same container share its virtual account services, while each package keeps
 separate app data. Cloning does not copy the original app's private data, and
 happens on the device without a cloning backend.
 
-Copies keep the source app's icon and use numbered names such as **TikTok 1**
-and **TikTok 2** in TikViral and on the Android home screen. Each shortcut opens
-its assigned copy through TikViral. The original app is still running inside
-BlackBox, so the shortcut does not create a separate Android security sandbox
-or change the guest app's package identity.
+Each copy has an installable per-copy APK with the source app's icon and a
+numbered name such as **TikTok 1**. Android installs that APK as the copy's app
+entry. It opens the assigned guest inside TikViral's BlackBox runtime, where the
+copy's build-property, device, network, proxy, and location overrides are
+applied. The guest app does not run as a standalone repackaged TikTok APK.
 
-System app details also offer a separate **Installable APK copy** action. It
-rebuilds the installed base and split APKs with a new package name, signs them
-with TikViral's persistent local key, and hands them to Android's package
-installer. Android installs the result as a regular app with its own Android
-app data. It does not use the virtual-clone proxy, device, or location controls.
-The same manifest and signing path handles both TikTok package IDs:
-`com.ss.android.ugc.trill` and `com.zhiliaoapp.musically`.
-
-The APK copy is signed by TikViral rather than the original publisher. Apps that
-check the publisher certificate, package identity, Play Integrity, or other
-server-side signals or hard-coded package values may refuse some features or
-sign-in. Existing BlackBox copies and their shortcuts remain on their original
-path and are not modified.
+The same shared clone and override path supports both TikTok package IDs:
+`com.ss.android.ugc.trill` and `com.zhiliaoapp.musically`. The installed copy
+APK uses TikViral's signer and a distinct package alias to launch the selected
+virtual user. Android may still restrict app behavior that depends on the
+publisher's signature, Play Integrity, the original package identity, or
+server-side checks.
 
 NekoBox for Android is integrated as the third tab. It opens NekoBox's native
 profile manager and proxy controls inside the Clony app.
 
 ## Current limits
 
-- TikViral supports up to 10 virtual copies per source app. Home-screen shortcuts
-  use the source app's icon and a numbered name. Older copies may still have
-  the generic companion launcher installed by previous versions.
-- Installable APK copies are separately managed by Android and can be removed
-  from Android's app settings. They are signed with TikViral's key; an updated
-  source app does not automatically update an installed APK copy. Up to 10 are
-  allowed per source app.
+- TikViral supports up to 10 copies per source app. Each installed copy APK is
+  separately managed by Android and can be removed from Android's app settings.
+  It launches the virtual copy, so the app's override settings remain in effect.
+- Copies created by older versions can still have a legacy home-screen shortcut
+  or generic launcher. New copies install per-copy APK entries and do not create
+  Android pinned shortcuts.
 - The runtime imports the installed base APK and split APKs. App compatibility
   still depends on the package format and the runtime's Android API support.
 - App compatibility depends on the runtime's Android API and app-specific
@@ -63,11 +55,12 @@ profile manager and proxy controls inside the Clony app.
 
 ## Build
 
-Build the debug APK with `./gradlew :app:assembleDebug`. The build keeps the
-signed launcher packages used by copies created with older Clony versions.
-New copies use Android home-screen shortcuts. The vendored runtime uses Android
-NDK `28.2.13676358`; Gradle resolves its Android and annotation processor
-dependencies through Google Maven and Maven Central.
+Build the debug APK with `./gradlew :app:assembleDebug`. The build packages a
+launcher APK template used to generate a uniquely named app APK for each copy.
+It also keeps legacy launcher templates for copies created with older Clony
+versions. The vendored runtime uses Android NDK `28.2.13676358`; Gradle resolves
+its Android and annotation processor dependencies through Google Maven and
+Maven Central.
 
 See [third-party notices](THIRD_PARTY_NOTICES.md) for licensing and runtime
 modifications.

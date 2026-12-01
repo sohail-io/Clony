@@ -89,6 +89,7 @@ public final class VirtualRuntimeTrace {
         application.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override
             public void onActivityCreated(Activity activity, Bundle state) {
+                VirtualContentCaptureCompat.disableForVirtualActivity(activity, userId);
                 VirtualRuntimeTrace.activity("activity_created", activity, userId);
             }
 

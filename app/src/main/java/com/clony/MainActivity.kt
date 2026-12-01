@@ -129,8 +129,6 @@ private const val MAX_COPIES_PER_APP = 10
 internal const val ACTION_OPEN_CLONE = "com.clony.action.OPEN_CLONE"
 internal const val EXTRA_CLONE_PACKAGE = "com.clony.extra.CLONE_PACKAGE"
 internal const val EXTRA_CLONE_USER_ID = "com.clony.extra.CLONE_USER_ID"
-internal const val ACTION_SHORTCUT_PINNED = "com.clony.action.SHORTCUT_PINNED"
-internal const val EXTRA_SHORTCUT_LABEL = "com.clony.extra.SHORTCUT_LABEL"
 private const val TRACE_TAG = "ClonyTrace"
 
 private enum class CloneFeatureScreen {
@@ -250,7 +248,6 @@ class MainActivity : ComponentActivity() {
     private val hardwareIdentitySettingsMutex = Mutex()
     private var launcherQueue = LauncherInstallQueue()
     private var waitingForInstallPermission = false
-    private var pendingInstallableSourcePackage: String? = null
     private val launcherPermissionResult = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
@@ -259,7 +256,7 @@ class MainActivity : ComponentActivity() {
             advanceLauncherQueue()
         } else {
             launcherQueue.complete(false)
-            showInfo("Copies were created. Allow installs from TikViral, then choose Install launcher to add their app icons.")
+            showInfo("Copies were created. Allow installs from TikViral, then choose Install copy APK to add their app entries.")
         }
     }
     private val launcherInstallResult = registerForActivityResult(
@@ -267,27 +264,15 @@ class MainActivity : ComponentActivity() {
     ) {
         val current = launcherQueue.active
         val installed = current != null && CloneLaunchers.isInstalled(this, current)
+        current?.let { CloneLaunchers.deletePendingArtifact(this, it) }
         launcherQueue.complete(installed)
         refreshApps()
         if (installed) {
-            if (launcherQueue.pending.isEmpty()) showInfo("Copy app icons installed. Each one opens its assigned copy.")
+            if (launcherQueue.pending.isEmpty()) showInfo("Copy APKs installed. Each one opens its assigned copy with its saved overrides.")
             else advanceLauncherQueue()
         } else {
-            showInfo("The copy was created, but its app icon wasn't installed. Use Install launcher to try again.")
+            showInfo("The copy was created, but its APK wasn't installed. Open its settings to retry the install.")
         }
-    }
-    private val installableClonePermissionResult = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        val sourcePackage = pendingInstallableSourcePackage
-        pendingInstallableSourcePackage = null
-        if (sourcePackage == null) return@registerForActivityResult
-        if (!canInstallLaunchers()) {
-            showInfo("Allow installs from TikViral in Android settings, then choose Installable APK copy again.")
-            return@registerForActivityResult
-        }
-        appsState.value.firstOrNull { it.packageName == sourcePackage && !it.isCloned }
-            ?.let(::buildInstallableClone)
     }
 
     private val appsState = mutableStateOf<List<AppTile>>(emptyList())
@@ -319,7 +304,6 @@ class MainActivity : ComponentActivity() {
                 savedInstanceState.getString("launcher_active")
             )
             waitingForInstallPermission = savedInstanceState.getBoolean("launcher_permission")
-            pendingInstallableSourcePackage = savedInstanceState.getString("installable_source_package")
         }
         logLifecycle("onCreate")
         if (fromLegacyCloneShortcut) {
@@ -354,9 +338,9 @@ class MainActivity : ComponentActivity() {
                     onOpenClone = ::openClone,
                     onRestartClone = ::restartClone,
                     onCreateCopies = ::createCopies,
-                    onBuildInstallableClone = ::requestInstallableClone,
+                    onInstallLauncher = ::installLauncher,
                     onInstallIntoContainer = ::installIntoContainer,
-                    onSaveBuildPropsTemplate = ::saveBuildPropsTemplate,
+                    onSaveBuildProps = ::saveBuildProps,
                     onSaveNetworkIdentitySettings = ::saveNetworkIdentitySettings,
                     onSaveHardwareIdentitySettings = ::saveHardwareIdentitySettings,
                     onSaveRecaptchaWorkaround = ::saveRecaptchaWorkaround,
@@ -371,102 +355,11 @@ class MainActivity : ComponentActivity() {
         outState.putStringArrayList("launcher_pending", ArrayList(launcherQueue.pending))
         outState.putString("launcher_active", launcherQueue.active)
         outState.putBoolean("launcher_permission", waitingForInstallPermission)
-        outState.putString("installable_source_package", pendingInstallableSourcePackage)
         super.onSaveInstanceState(outState)
     }
 
     private fun canInstallLaunchers() =
         android.os.Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()
-
-    private fun requestInstallableClone(tile: AppTile) {
-        if (busyPackageState.value != null) return
-        val existingCount = InstallableCloneStore.countForSource(this, tile.packageName)
-        if (existingCount >= MAX_COPIES_PER_APP) {
-            showError("${tile.label} already has the maximum of $MAX_COPIES_PER_APP installable APK copies.", null)
-            return
-        }
-        if (!canInstallLaunchers()) {
-            pendingInstallableSourcePackage = tile.packageName
-            runCatching {
-                installableClonePermissionResult.launch(
-                    Intent(
-                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        android.net.Uri.parse("package:$packageName")
-                    )
-                )
-            }.onFailure { error ->
-                pendingInstallableSourcePackage = null
-                showError(error.message?.takeIf(String::isNotBlank)
-                    ?: "Couldn't open Android's install permission settings.", null)
-            }
-            return
-        }
-        buildInstallableClone(tile)
-    }
-
-    private fun buildInstallableClone(tile: AppTile) {
-        if (busyPackageState.value != null) return
-        val existingCount = InstallableCloneStore.countForSource(this, tile.packageName)
-        if (existingCount >= MAX_COPIES_PER_APP) {
-            showError("${tile.label} already has the maximum of $MAX_COPIES_PER_APP installable APK copies.", null)
-            return
-        }
-
-        val occupiedNames = appsState.value.flatMap { app ->
-            listOfNotNull(app.packageName, app.customPackageName)
-        }.toSet()
-        var copyNumber = maxOf(
-            CloneCopyNameStore.nextNumber(this, tile.packageName),
-            InstallableCloneStore.nextCopyNumber(this, tile.packageName)
-        )
-        var clonePackage = ClonePackageNameStore.suggestedName(tile.packageName, copyNumber)
-        while (clonePackage in occupiedNames || ClonePackageNameStore.resolve(this, clonePackage) != null ||
-            isPackageInstalled(clonePackage)
-        ) {
-            copyNumber++
-            clonePackage = ClonePackageNameStore.suggestedName(tile.packageName, copyNumber)
-        }
-        val cloneLabel = "${tile.label} $copyNumber"
-        showProgress(tile.packageName, "Building the installable APK for $cloneLabel…")
-        lifecycleScope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    val sourceInfo = if (android.os.Build.VERSION.SDK_INT >= 33) {
-                        packageManager.getPackageInfo(
-                            tile.packageName,
-                            android.content.pm.PackageManager.PackageInfoFlags.of(0)
-                        )
-                    } else {
-                        @Suppress("DEPRECATION")
-                        packageManager.getPackageInfo(tile.packageName, 0)
-                    }
-                    val sourceVersionCode = if (android.os.Build.VERSION.SDK_INT >= 28) {
-                        sourceInfo.longVersionCode
-                    } else {
-                        @Suppress("DEPRECATION")
-                        sourceInfo.versionCode.toLong()
-                    }
-                    InstallableCloneInstaller.buildAndRequestInstall(
-                        context = this@MainActivity,
-                        sourcePackage = tile.packageName,
-                        clonePackage = clonePackage,
-                        label = cloneLabel,
-                        copyNumber = copyNumber,
-                        sourceVersionCode = sourceVersionCode
-                    )
-                }
-                showInfo("$cloneLabel is ready. Confirm the Android install prompt to add it as a separate app.")
-            } catch (error: Throwable) {
-                if (error is kotlinx.coroutines.CancellationException) throw error
-                Log.e(TRACE_TAG, "installable_clone build failed source=${tile.packageName}", error)
-                showError(
-                    error.message?.takeIf(String::isNotBlank)
-                        ?: "Couldn't build an installable APK for ${tile.label}.",
-                    null
-                )
-            }
-        }
-    }
 
     private fun isPackageInstalled(packageName: String): Boolean = runCatching {
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -480,6 +373,17 @@ class MainActivity : ComponentActivity() {
         }
         true
     }.getOrDefault(false)
+
+    private fun ensureClonePackageAlias(sourcePackage: String, userId: Int, copyNumber: Int): String? {
+        ClonePackageNameStore.read(this, sourcePackage, userId)?.let { return it }
+        var aliasNumber = copyNumber.coerceAtLeast(1)
+        var alias = ClonePackageNameStore.suggestedName(sourcePackage, aliasNumber)
+        while (ClonePackageNameStore.resolve(this, alias) != null || isPackageInstalled(alias)) {
+            aliasNumber++
+            alias = ClonePackageNameStore.suggestedName(sourcePackage, aliasNumber)
+        }
+        return alias.takeIf { ClonePackageNameStore.write(this, sourcePackage, userId, it) }
+    }
 
     private fun advanceLauncherQueue() {
         if (waitingForInstallPermission || launcherQueue.active != null) return
@@ -497,7 +401,18 @@ class MainActivity : ComponentActivity() {
                 return
             }
             val next = launcherQueue.startNext { CloneLaunchers.isInstalled(this, it) } ?: return
-            launcherInstallResult.launch(CloneLaunchers.installIntent(this, next))
+            lifecycleScope.launch {
+                try {
+                    val installIntent = withContext(Dispatchers.IO) {
+                        CloneLaunchers.installIntent(this@MainActivity, next)
+                    }
+                    launcherInstallResult.launch(installIntent)
+                } catch (error: Exception) {
+                    CloneLaunchers.deletePendingArtifact(this@MainActivity, next)
+                    launcherQueue.complete(false)
+                    showError("Copies were created, but their APK setup couldn't start: ${error.message.orEmpty()}", null)
+                }
+            }
         } catch (error: Exception) {
             waitingForInstallPermission = false
             launcherQueue.complete(false)
@@ -527,7 +442,6 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         logLifecycle("onResume")
         refreshApps()
-        InstallableCloneStore.consumeResult(this)?.let(::showInfo)
         syncOutdatedClones()
     }
 
@@ -647,7 +561,7 @@ class MainActivity : ComponentActivity() {
                             val activity = activities.firstOrNull() ?: return@flatMap emptyList()
                             if (packageName == this@MainActivity.packageName ||
                                 LauncherRegistry.slot(packageName) != null ||
-                                InstallableCloneStore.isInstallableClonePackage(this@MainActivity, packageName) ||
+                                LegacyApkCloneStore.containsInstalledLegacyClone(this@MainActivity, packageName) ||
                                 ClonePackageNameStore.resolve(this@MainActivity, packageName) != null
                             ) {
                                 return@flatMap emptyList()
@@ -672,12 +586,15 @@ class MainActivity : ComponentActivity() {
                                     )
                                 } else {
                                     copyUserIds.map { userId ->
-                                        // Preserve launcher APKs installed by older versions. New copies
-                                        // use Android's pinned shortcut so their icon and name match the app.
-                                        val launcher = CloneLaunchers.existing(this@MainActivity, packageName, userId)
-                                        val customPackageName = ClonePackageNameStore.read(
-                                            this@MainActivity, packageName, userId
+                                        val copyNumber = CloneCopyNameStore.assign(
+                                            this@MainActivity,
+                                            packageName,
+                                            userId,
+                                            ClonePackageNameStore.read(this@MainActivity, packageName, userId)
                                         )
+                                        val customPackageName = ensureClonePackageAlias(packageName, userId, copyNumber)
+                                        val launcher = customPackageName
+                                            ?: CloneLaunchers.existing(this@MainActivity, packageName, userId)
                                         AppTile(
                                             packageName = packageName,
                                             label = label,
@@ -685,9 +602,7 @@ class MainActivity : ComponentActivity() {
                                             virtualUserId = userId,
                                             launcherPackage = launcher,
                                             launcherInstalled = launcher != null && CloneLaunchers.isInstalled(this@MainActivity, launcher),
-                                            copyNumber = CloneCopyNameStore.assign(
-                                                this@MainActivity, packageName, userId, customPackageName
-                                            ),
+                                            copyNumber = copyNumber,
                                             copyCount = copyUserIds.size,
                                             hasSplitApks = hasSplitApks,
                                             customPackageName = customPackageName
@@ -881,9 +796,9 @@ class MainActivity : ComponentActivity() {
                 } ?: false
                 showInfo(
                     if (launcherUninstallRequested) {
-                        "Deleted $label and its app data. Its Home screen shortcut is disabled. Confirm Android's prompt to remove its ADB package alias."
+                        "Deleted $label and its virtual app data. Confirm Android's prompt to uninstall its copy APK."
                     } else {
-                        "Deleted $label and its app data. Its pinned Home screen shortcut is disabled."
+                        "Deleted $label and its virtual app data."
                     }
                 )
             } catch (error: Throwable) {
@@ -922,7 +837,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun saveBuildPropsTemplate(tile: AppTile, props: CloneBuildProps) {
+    private fun saveBuildProps(tile: AppTile, userId: Int?, props: CloneBuildProps) {
         val normalized = props.normalized()
         if (!CloneBuildPropsStore.isValid(normalized.toValues())) {
             showError("Build properties contain an invalid value.", null)
@@ -931,13 +846,24 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val saved = withContext(Dispatchers.IO) {
-                    CloneBuildPropsStore.writeTemplate(this@MainActivity, tile.packageName, normalized.toValues())
+                    if (userId == null) {
+                        CloneBuildPropsStore.writeTemplate(this@MainActivity, tile.packageName, normalized.toValues())
+                    } else {
+                        CloneBuildPropsStore.write(this@MainActivity, tile.packageName, userId, normalized.toValues())
+                    }
                 }
                 if (!saved) error("Couldn't save the build properties.")
+                if (userId != null) withContext(Dispatchers.IO) {
+                    BlackBoxCore.get().stopPackage(tile.packageName, userId)
+                }
                 val status = if (normalized.overrideCount == 0) "reset" else "saved"
-                showInfo("Build props " + status + " for future " + tile.label + " clones.")
+                showInfo(if (userId == null) {
+                    "Build props $status for future ${tile.label} copies."
+                } else {
+                    "Build props $status for ${tile.displayName}. They will apply the next time its APK opens the copy."
+                })
             } catch (error: Throwable) {
-                Log.e(TRACE_TAG, "build_props_template_save failed package=" + tile.packageName, error)
+                Log.e(TRACE_TAG, "build_props_save failed package=${tile.packageName} userId=$userId", error)
                 showError(error.message?.takeIf(String::isNotBlank) ?: "Couldn't save build props.", null)
             }
         }
@@ -1237,6 +1163,10 @@ class MainActivity : ComponentActivity() {
             showError("Those package names are already in use. Choose unique names for the copies.", null)
             return
         }
+        if (requestedPackageNames.any(::isPackageInstalled)) {
+            showError("One of those package names is already installed. Choose a different name for each copy.", null)
+            return
+        }
         val currentCount = appsState.value
             .filter { it.packageName == tile.packageName && it.isCloned }
             .mapNotNull { it.virtualUserId }
@@ -1445,9 +1375,11 @@ class MainActivity : ComponentActivity() {
                 }
                 showInfo(
                     "Created $copiesToCreate ${tile.label} ${if (copiesToCreate == 1) "copy" else "copies"}. " +
-                        "The virtual copies are available in TikViral." +
+                        "Installing their APK app icons now; each opens its copy in TikViral with the saved overrides." +
                         googleServicesNotice
                 )
+                launcherQueue.add(requestedPackageNames)
+                advanceLauncherQueue()
                 Log.i(TRACE_TAG, "clone_create event=complete result=success package=${tile.packageName} copies=$copiesToCreate elapsed_ms=${SystemClock.elapsedRealtime() - cloneCreateStarted}")
             } catch (error: Throwable) {
                 Log.w(TRACE_TAG, "clone_create event=complete result=failure package=${tile.packageName} copies=$copiesToCreate error_type=${error.javaClass.simpleName} elapsed_ms=${SystemClock.elapsedRealtime() - cloneCreateStarted}")
@@ -1635,9 +1567,9 @@ private fun ClonyHomeRedesigned(
     onOpenClone: (AppTile) -> Unit,
     onRestartClone: (AppTile) -> Unit,
     onCreateCopies: (AppTile, List<String>, CloneBuildProps, CloneNetworkIdentitySettings, CloneHardwareIdentitySettings, Boolean) -> Unit,
-    onBuildInstallableClone: (AppTile) -> Unit,
+    onInstallLauncher: (AppTile) -> Unit,
     onInstallIntoContainer: (AppTile, Int) -> Unit,
-    onSaveBuildPropsTemplate: (AppTile, CloneBuildProps) -> Unit,
+    onSaveBuildProps: (AppTile, Int?, CloneBuildProps) -> Unit,
     onSaveNetworkIdentitySettings: (AppTile, Int?, CloneNetworkIdentitySettings) -> Unit,
     onSaveHardwareIdentitySettings: (AppTile, Int?, CloneHardwareIdentitySettings) -> Unit,
     onSaveRecaptchaWorkaround: (AppTile, Int?, Boolean) -> Unit,
@@ -1652,8 +1584,6 @@ private fun ClonyHomeRedesigned(
     var proxySheetApp by remember { mutableStateOf<AppTile?>(null) }
     var containerChoiceApp by remember { mutableStateOf<AppTile?>(null) }
     var deleteApp by remember { mutableStateOf<AppTile?>(null) }
-    var installableCloneApp by remember { mutableStateOf<AppTile?>(null) }
-    var showVirtualCloneSettings by remember { mutableStateOf(false) }
     var showBuildProps by remember { mutableStateOf(false) }
     var cloneFeatureScreen by remember { mutableStateOf(CloneFeatureScreen.CLONE_SETTINGS) }
     var cloneCount by remember { mutableStateOf(1) }
@@ -1850,12 +1780,8 @@ private fun ClonyHomeRedesigned(
                 cloneFeatureScreen = CloneFeatureScreen.CLONE_SETTINGS
             }
             CloneFeatureScreen.CLONE_SETTINGS -> {
-                if (editingClone == null && showVirtualCloneSettings) {
-                    showVirtualCloneSettings = false
-                } else {
-                    detailPackage = null
-                    editingClone = null
-                }
+                detailPackage = null
+                editingClone = null
             }
         }
     }
@@ -1863,13 +1789,15 @@ private fun ClonyHomeRedesigned(
     fun openSystemApp(app: AppTile, cloneToEdit: AppTile? = null) {
         detailPackage = app.packageName
         editingClone = cloneToEdit
-        showVirtualCloneSettings = cloneToEdit != null
         cloneFeatureScreen = CloneFeatureScreen.CLONE_SETTINGS
         cloneCount = 1
         packageNames = packageNameDrafts(
             app, 1, occupiedNames, CloneCopyNameStore.nextNumber(context, app.packageName)
         )
-        buildProps = CloneBuildProps.fromValues(CloneBuildPropsStore.readTemplate(context, app.packageName))
+        buildProps = CloneBuildProps.fromValues(
+            cloneToEdit?.virtualUserId?.let { CloneBuildPropsStore.read(context, app.packageName, it) }
+                ?: CloneBuildPropsStore.readTemplate(context, app.packageName)
+        )
         val storedNetworkIdentity = CloneNetworkIdentitySettings.fromStore(
             cloneToEdit?.virtualUserId?.let { CloneNetworkIdentityStore.read(context, app.packageName, it) }
                 ?: CloneNetworkIdentityStore.readTemplate(context, app.packageName)
@@ -1923,18 +1851,13 @@ private fun ClonyHomeRedesigned(
             }
         },
         floatingActionButton = {
-            if (detailApp != null && cloneFeatureScreen == CloneFeatureScreen.CLONE_SETTINGS) {
-                val isBuildingApk = editingClone == null && !showVirtualCloneSettings
-                val actionEnabled = if (isBuildingApk) {
-                    busyPackageName == null
-                } else {
-                    requestValid && busyPackageName == null
-                }
+            if (detailApp != null && editingClone == null &&
+                cloneFeatureScreen == CloneFeatureScreen.CLONE_SETTINGS
+            ) {
+                val actionEnabled = requestValid && busyPackageName == null
                 FloatingActionButton(
                     onClick = {
-                        if (actionEnabled && isBuildingApk) {
-                            installableCloneApp = detailApp
-                        } else if (actionEnabled) {
+                        if (actionEnabled) {
                             onCreateCopies(
                                 detailApp,
                                 namesForRequest,
@@ -1953,12 +1876,8 @@ private fun ClonyHomeRedesigned(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (isBuildingApk) {
-                            Text("Install APK", fontWeight = FontWeight.Bold)
-                        } else {
-                            Text("+", style = MaterialTheme.typography.titleLarge)
-                            Text("Create virtual copy", fontWeight = FontWeight.Bold)
-                        }
+                        Text("+", style = MaterialTheme.typography.titleLarge)
+                        Text("Create APK copy", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1986,16 +1905,10 @@ private fun ClonyHomeRedesigned(
                     TextButton(onClick = onRefresh) { Text("Refresh") }
                 } else {
                     if (cloneFeatureScreen == CloneFeatureScreen.CLONE_SETTINGS) {
-                        TextButton(
-                            onClick = {
-                                if (editingClone == null && showVirtualCloneSettings) {
-                                    showVirtualCloneSettings = false
-                                } else {
-                                    detailPackage = null
-                                    editingClone = null
-                                }
-                            }
-                        ) { Text(if (editingClone == null && showVirtualCloneSettings) "← APK" else "← Back") }
+                        TextButton(onClick = {
+                            detailPackage = null
+                            editingClone = null
+                        }) { Text("← Back") }
                         Image(detailApp.icon, null, Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)))
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
@@ -2003,8 +1916,7 @@ private fun ClonyHomeRedesigned(
                             Text(
                                 when {
                                     editingClone != null -> editingClone?.let { "Editing ${it.displayName}" }.orEmpty()
-                                    showVirtualCloneSettings -> "Virtual clone setup"
-                                    else -> "Installable APK"
+                                    else -> "APK copy settings"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2051,32 +1963,14 @@ private fun ClonyHomeRedesigned(
                         if (message != null) item {
                             HomeMessageCard(message, messageIsError, busyPackageName != null, retryPackageName, onCopyDiagnostics, onRetry, onMessageDismissed)
                         }
-                        if (editingClone == null && !showVirtualCloneSettings) {
-                            item { Text("Install this app as a separate Android app", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
-                            item {
-                                DetailActionCard(
-                                    title = "APK installer",
-                                    description = "Builds a modified APK, then opens Android's package installer. The installed copy keeps its data independently.",
-                                    value = "Install APK",
-                                    enabled = busyPackageName == null
-                                ) { installableCloneApp = detailApp }
-                            }
-                            item {
-                                Text(
-                                    "Existing virtual copies remain in TikViral with their current data and settings.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            item {
-                                DetailActionCard(
-                                    title = "Virtual clone options",
-                                    description = "Continue using in-app copies and their existing controls. No home screen shortcuts will be created.",
-                                    value = "Open"
-                                ) { showVirtualCloneSettings = true }
-                            }
-                        } else {
-                            item { Text("Virtual clone settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+                        item { Text("APK copy settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+                        item {
+                            Text(
+                                "Each installed APK opens its own TikViral copy. Build, device, network, proxy, and location overrides apply to that copy.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                             item {
                             DetailActionCard(
                                 title = "Number of clones",
@@ -2099,8 +1993,11 @@ private fun ClonyHomeRedesigned(
                             item {
                             DetailActionCard(
                                 "Build props",
-                                if (buildProps.overrideCount == 0) "TikViral defaults will be used"
-                                else "${buildProps.overrideCount} custom values for new copies",
+                                when {
+                                    buildProps.overrideCount == 0 -> "TikViral defaults will be used"
+                                    editingClone != null -> "${buildProps.overrideCount} custom values for this copy"
+                                    else -> "${buildProps.overrideCount} custom values for new copies"
+                                },
                                 "Edit"
                             ) { showBuildProps = true }
                             }
@@ -2124,7 +2021,6 @@ private fun ClonyHomeRedesigned(
                                 value = "Open"
                             ) { cloneFeatureScreen = CloneFeatureScreen.IDENTITY_OPERATIONS }
                             }
-                        }
                         item { Text(detailApp.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                     CloneFeatureScreen.IDENTITY_OPERATIONS -> IdentityTrackingOperationsScreen(
@@ -2236,7 +2132,7 @@ private fun ClonyHomeRedesigned(
                                     ) {
                                         Text("＋", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.primary)
                                         Text("No clones yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                        Text("Open System apps to build and install a separate APK.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("Choose an app to create an installed APK copy with its override settings.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Button(onClick = { selectedTab = 1 }, enabled = systemApps.isNotEmpty()) { Text("Browse system apps") }
                                     }
                                 }
@@ -2260,6 +2156,7 @@ private fun ClonyHomeRedesigned(
                                             modifier = Modifier.weight(1f),
                                             onClick = { onOpenClone(app) },
                                             onRestart = { onRestartClone(app) },
+                                            onInstallLauncher = { onInstallLauncher(app) },
                                             onEditClone = {
                                                 systemApps.firstOrNull { it.packageName == app.packageName }
                                                     ?.let { openSystemApp(it, app) }
@@ -2324,30 +2221,6 @@ private fun ClonyHomeRedesigned(
             }
         )
     }
-    installableCloneApp?.let { app ->
-        AlertDialog(
-            onDismissRequest = { installableCloneApp = null },
-            title = { Text("Build an installable copy?") },
-            text = {
-                Text(
-                    "TikViral will rebuild and sign a separate APK, then Android will ask you to install it. " +
-                        "The copy gets its own Android app data. It uses TikViral's signing certificate, so apps " +
-                        "that require the publisher's signature, Play Integrity, or hard-coded original package " +
-                        "values may not work. Virtual-clone proxy, device, and location settings do not apply to " +
-                        "this APK copy."
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    installableCloneApp = null
-                    onBuildInstallableClone(app)
-                }) { Text("Build APK") }
-            },
-            dismissButton = {
-                TextButton(onClick = { installableCloneApp = null }) { Text("Cancel") }
-            }
-        )
-    }
     containerChoiceApp?.let { app ->
         AlertDialog(
             onDismissRequest = { containerChoiceApp = null },
@@ -2387,7 +2260,12 @@ private fun ClonyHomeRedesigned(
         CloneBuildPropsDialog(
             detailApp.label, buildProps,
             onDismiss = { showBuildProps = false },
-            onSave = { props -> buildProps = props; showBuildProps = false; onSaveBuildPropsTemplate(detailApp, props) }
+            onSave = {
+                props ->
+                buildProps = props
+                showBuildProps = false
+                onSaveBuildProps(detailApp, editingClone?.virtualUserId, props)
+            }
         )
     }
     deleteApp?.let { app ->
@@ -2396,8 +2274,7 @@ private fun ClonyHomeRedesigned(
             title = { Text("Delete ${app.displayName}?") },
             text = {
                 Text(
-                    "This permanently removes the copy and its app data. TikViral disables its pinned Home screen shortcut. " +
-                        "If this copy has a separate launcher app icon, Android will ask whether to uninstall it."
+                    "This permanently removes the copy and its app data. Android will ask whether to uninstall its copy APK."
                 )
             },
             confirmButton = { TextButton(onClick = { onDeleteClone(app); deleteApp = null }) { Text("Delete Clone", color = MaterialTheme.colorScheme.error) } },
@@ -2792,6 +2669,7 @@ private fun AppGridTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onRestart: () -> Unit,
+    onInstallLauncher: () -> Unit,
     onEditClone: () -> Unit,
     onProxy: () -> Unit,
     onDelete: () -> Unit
@@ -2837,6 +2715,15 @@ private fun AppGridTile(
                         onClick = {
                             actionsExpanded = false
                             onRestart()
+                        }
+                    )
+                }
+                if (!app.launcherInstalled && app.launcherPackage != null) {
+                    DropdownMenuItem(
+                        text = { Text("Install copy APK") },
+                        onClick = {
+                            actionsExpanded = false
+                            onInstallLauncher()
                         }
                     )
                 }

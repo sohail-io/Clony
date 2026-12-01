@@ -3,9 +3,10 @@ package com.clony
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.File
@@ -41,6 +42,7 @@ internal object CloneLaunchers {
 
     @Synchronized
     fun existing(context: Context, packageName: String, userId: Int): String? {
+        ClonePackageNameStore.read(context, packageName, userId)?.let { return it }
         val slot = read(context).assignments["$packageName:$userId"] ?: return null
         return LauncherRegistry.packageName(slot)
     }
@@ -54,6 +56,7 @@ internal object CloneLaunchers {
 
     @Synchronized
     fun resolve(context: Context, launcherPackage: String): Pair<String, Int>? {
+        ClonePackageNameStore.resolve(context, launcherPackage)?.let { return it }
         val slot = LauncherRegistry.slot(launcherPackage) ?: return null
         val key = read(context).resolve(slot) ?: return null
         val split = key.lastIndexOf(':')
@@ -62,18 +65,32 @@ internal object CloneLaunchers {
     }
 
     fun isInstalled(context: Context, packageName: String): Boolean = runCatching {
-        context.packageManager.getPackageInfo(packageName, 0)
-        context.packageManager.checkSignatures(context.packageName, packageName) ==
-            android.content.pm.PackageManager.SIGNATURE_MATCH
+        val packageInfo = getPackageInfo(context.packageManager, packageName)
+        if (context.packageManager.checkSignatures(context.packageName, packageName) ==
+            PackageManager.SIGNATURE_MATCH) return true
+        val installedSigners = if (Build.VERSION.SDK_INT >= 28) {
+            packageInfo.signingInfo?.apkContentsSigners.orEmpty()
+        } else {
+            @Suppress("DEPRECATION")
+            packageInfo.signatures.orEmpty()
+        }
+        val generatedCert = CloneApkSigner.signingCertificate().encoded
+        installedSigners.any { it.toByteArray().contentEquals(generatedCert) }
     }.getOrDefault(false)
 
     @Suppress("DEPRECATION")
     fun installIntent(activity: Activity, launcherPackage: String): Intent {
-        val slot = requireNotNull(LauncherRegistry.slot(launcherPackage))
         val directory = File(activity.cacheDir, "automation-launchers").apply { mkdirs() }
-        val apk = File(directory, "copy$slot.apk")
-        activity.assets.open("launchers/copy$slot.apk").use { input ->
-            apk.outputStream().use { input.copyTo(it) }
+        val aliasTarget = ClonePackageNameStore.resolve(activity, launcherPackage)
+        val apk = if (aliasTarget != null) {
+            CloneLauncherApkBuilder.build(activity, aliasTarget.first, aliasTarget.second, launcherPackage)
+        } else {
+            val slot = requireNotNull(LauncherRegistry.slot(launcherPackage))
+            File(directory, "copy$slot.apk").also { target ->
+                activity.assets.open("launchers/copy$slot.apk").use { input ->
+                    target.outputStream().use { input.copyTo(it) }
+                }
+            }
         }
         val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.launcherfiles", apk)
         return Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
@@ -82,4 +99,22 @@ internal object CloneLaunchers {
             putExtra(Intent.EXTRA_RETURN_RESULT, true)
         }
     }
+
+    fun deletePendingArtifact(context: Context, launcherPackage: String) {
+        val safeName = launcherPackage.replace(Regex("[^A-Za-z0-9_.-]"), "_")
+        File(context.cacheDir, "automation-launchers/$safeName.apk").delete()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getPackageInfo(packageManager: PackageManager, packageName: String): PackageInfo =
+        if (Build.VERSION.SDK_INT >= 33) {
+            packageManager.getPackageInfo(
+                packageName,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+            )
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        } else {
+            packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+        }
 }

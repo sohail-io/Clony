@@ -111,7 +111,7 @@ public class ActiveServices {
     }
 
     public Intent bindService(Intent intent, final IBinder binder, String resolvedType, int userId,
-                              String processInstanceName) {
+        String processInstanceName) {
         ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
         if (resolveInfo == null)
             return intent;

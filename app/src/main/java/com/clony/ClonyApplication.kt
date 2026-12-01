@@ -384,8 +384,5 @@ class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
             Theme.applyNightTheme()
         }
         BlackBoxCore.get().doCreate()
-        if (applicationInfo.processName == packageName) {
-            CloneShortcutMigration.migratePinnedShortcuts(this)
-        }
     }
 }

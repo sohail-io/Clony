@@ -6,6 +6,7 @@ import concurrent.futures
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
 import zipfile
@@ -19,20 +20,10 @@ parser.add_argument("--output", type=pathlib.Path, required=True)
 parser.add_argument("--host-package", required=True)
 parser.add_argument("--keystore", type=pathlib.Path, required=True)
 parser.add_argument("--build-tools", default="36.1.0")
-parser.add_argument("--package-alias", help="Build one ADB-visible launcher using this package name")
-parser.add_argument("--alias-label", help="Visible name for the package-alias launcher")
-parser.add_argument("--output-apk", type=pathlib.Path, help="Output path for --package-alias mode")
 args = parser.parse_args()
 
 if not re.fullmatch(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+", args.host_package):
     raise SystemExit("Invalid Android host package name")
-if args.package_alias and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+", args.package_alias):
-    raise SystemExit("Invalid clone package alias")
-if args.package_alias and not args.output_apk:
-    raise SystemExit("--output-apk is required with --package-alias")
-if args.output_apk and not args.package_alias:
-    raise SystemExit("--output-apk can only be used with --package-alias")
-
 root = pathlib.Path(__file__).resolve().parent.parent
 sdk, jdk = args.sdk.resolve(), args.jdk.resolve()
 keystore = args.keystore.resolve()
@@ -60,8 +51,7 @@ def run(*command):
 
 
 output = args.output.resolve() / "launchers"
-if not args.package_alias:
-    output.mkdir(parents=True, exist_ok=True)
+output.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(prefix="clony-launchers-") as temporary:
     temp = pathlib.Path(temporary)
     classes = temp / "classes"
@@ -90,13 +80,19 @@ with tempfile.TemporaryDirectory(prefix="clony-launchers-") as temporary:
         work.mkdir()
         values = work / "res" / "values"
         values.mkdir(parents=True)
+        for density in ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"):
+            icon_dir = work / "res" / f"mipmap-{density}"
+            icon_dir.mkdir(parents=True)
+            source_icons = root / "app" / "src" / "main" / "res" / f"mipmap-{density}"
+            shutil.copyfile(source_icons / "ic_launcher.png", icon_dir / "ic_launcher.png")
+            shutil.copyfile(source_icons / "ic_launcher_round.png", icon_dir / "ic_launcher_round.png")
         (values / "strings.xml").write_text(
             f'<resources><string name="app_name">{escape(app_label)}</string></resources>'
         )
         manifest = work / "AndroidManifest.xml"
         manifest.write_text(f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{package_name}" android:versionCode="1" android:versionName="1.0">
 <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="28" />
-<application android:label="@string/app_name" android:allowBackup="false" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+<application android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:allowBackup="false" android:theme="@android:style/Theme.Translucent.NoTitleBar">
 <activity android:name="com.clony.launcher.LauncherActivity" android:exported="true" android:excludeFromRecents="true">
 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
 </activity></application></manifest>''')
@@ -129,20 +125,14 @@ with tempfile.TemporaryDirectory(prefix="clony-launchers-") as temporary:
         assert "launchable-activity: name='com.clony.launcher.LauncherActivity'" in result
         return apk
 
-    if args.package_alias:
-        apk = args.output_apk.resolve()
-        label = args.alias_label or args.package_alias
-        build(args.package_alias, label, apk, temp / "package-alias")
-        print(f"Built ADB package alias {args.package_alias} at {apk}")
-    else:
-        def build_slot(slot):
-            return build(
-                f"com.clony.launcher.copy{slot}",
-                f"TikViral Copy {slot}",
-                output / f"copy{slot}.apk",
-                temp / str(slot),
-            )
+    def build_slot(slot):
+        return build(
+            f"com.clony.launcher.copy{slot}",
+            f"TikViral Copy {slot}",
+            output / f"copy{slot}.apk",
+            temp / str(slot),
+        )
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            completed = list(pool.map(build_slot, range(1, 101)))
-        print(f"Built {len(completed)} signed launcher APKs in {output}")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        completed = list(pool.map(build_slot, range(1, 101)))
+    print(f"Built {len(completed)} legacy launcher APKs in {output}")

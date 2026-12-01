@@ -1,8 +1,6 @@
 package com.clony
 
 import android.Manifest
-import android.content.BroadcastReceiver
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -283,67 +281,6 @@ class CloneShortcutActivity : ComponentActivity() {
     }
 }
 
-internal object CloneShortcutMigration {
-    fun migratePinnedShortcuts(context: Context) {
-        val pinnedShortcuts = runCatching {
-            ShortcutManagerCompat.getShortcuts(context, ShortcutManagerCompat.FLAG_MATCH_PINNED)
-        }.getOrDefault(emptyList())
-
-        val updates = pinnedShortcuts.mapNotNull { shortcut ->
-            val oldIntent = shortcut.intent ?: return@mapNotNull null
-            if (oldIntent.action != ACTION_OPEN_CLONE) {
-                return@mapNotNull null
-            }
-            val packageName = oldIntent.getStringExtra(EXTRA_CLONE_PACKAGE)
-                ?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-            val userId = oldIntent.getIntExtra(EXTRA_CLONE_USER_ID, -1)
-            if (userId < 1) return@mapNotNull null
-
-            val newIntent = Intent(context, CloneShortcutActivity::class.java).apply {
-                action = ACTION_OPEN_CLONE
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
-                    Intent.FLAG_ACTIVITY_NO_ANIMATION
-                putExtra(EXTRA_CLONE_PACKAGE, packageName)
-                putExtra(EXTRA_CLONE_USER_ID, userId)
-            }
-            val sourceLabel = runCatching {
-                val sourceInfo = context.packageManager.getApplicationInfo(packageName, 0)
-                context.packageManager.getApplicationLabel(sourceInfo).toString()
-            }.getOrNull()?.takeIf(String::isNotBlank)
-            val copyNumber = CloneCopyNameStore.assign(
-                context,
-                packageName,
-                userId,
-                ClonePackageNameStore.read(context, packageName, userId)
-            )
-            val previousLabel = shortcut.longLabel?.toString()?.takeIf(String::isNotBlank)
-                ?: shortcut.shortLabel?.toString()?.takeIf(String::isNotBlank)
-                ?: packageName
-            // When the source app label can't be read, the shortcut label is the only
-            // available name. It already includes this copy number, so remove repeated
-            // trailing copies before rebuilding the migrated label. This also repairs labels
-            // written by earlier migrations, such as "TikTok 1 1".
-            val fallbackLabel = previousLabel
-                .replace(Regex("(?:\\s+$copyNumber)+${'$'}"), "")
-                .takeIf(String::isNotBlank)
-                ?: previousLabel
-            val shortcutLabel = sourceLabel ?: fallbackLabel
-            val copyShortcutLabel = "$shortcutLabel $copyNumber"
-            val builder = ShortcutInfoCompat.Builder(context, shortcut.id)
-                .setShortLabel(copyShortcutLabel.take(25))
-                .setLongLabel(copyShortcutLabel)
-                .setActivity(ComponentName(context, CloneShortcutActivity::class.java))
-                .setIntent(newIntent)
-            shortcut.icon?.let(builder::setIcon)
-            builder.build()
-        }
-
-        if (updates.isNotEmpty()) {
-            runCatching { ShortcutManagerCompat.updateShortcuts(context, updates) }
-        }
-    }
-}
-
 /** Remove launchable dynamic entries and revoke pinned entries for a deleted clone. */
 internal object CloneShortcutCleanup {
     private const val TAG = SHORTCUT_TRACE_TAG
@@ -425,21 +362,4 @@ internal object CloneShortcutCleanup {
         "${shortcut.id}(label=${shortcut.shortLabel},action=${shortcut.intent?.action}," +
             "package=${shortcut.intent?.getStringExtra(EXTRA_CLONE_PACKAGE)}," +
             "userId=${shortcut.intent?.getIntExtra(EXTRA_CLONE_USER_ID, -1)})"
-}
-
-class CloneShortcutMigrationReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            CloneShortcutMigration.migratePinnedShortcuts(context)
-        }
-    }
-}
-
-class ShortcutPinResultReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION_SHORTCUT_PINNED) return
-        val label = intent.getStringExtra(EXTRA_SHORTCUT_LABEL) ?: "Clone shortcut"
-        Log.i(SHORTCUT_TRACE_TAG, "shortcut_pin stage=callback label=$label resultCode=$resultCode")
-        Toast.makeText(context, "$label added to the home screen.", Toast.LENGTH_LONG).show()
-    }
 }

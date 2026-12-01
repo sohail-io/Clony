@@ -7,9 +7,11 @@ hook and sends those connections through the configured SOCKS5 or HTTP outbound.
 
 Clony packages the Java bindings and native engine from
 `libs/nekobox-1.4.2-country-overlay.aar`. The archive comes from the build of
-`NekoBox-1.4.2-country-overlay-universal.apk`. Its SHA-256 is
-`c1e6e135c689cbd2f7af4834b60997fd2fd47409fddd5c065df76d8b232387fc`.
-Clony packages the ARM32 and ARM64 libraries supported by its clone runtime.
+`NekoBox-1.4.2-country-overlay-universal.apk`; its ARM32 and ARM64 `libgojni.so`
+files are rebuilt from `native/libcore` with 16 KB ELF and RELRO alignment.
+Clony packages those ARM libraries, which are supported by its clone runtime.
+The pinned archive SHA-256 is
+`13e27c756a05d66777e2d35d3decafd0948b566be215ebded2c3b36a3189eb79`.
 
 The corresponding Go sources are in `native/libcore/`. Developers can build a
 local ARM archive with `:proxy-engine:buildEmbeddedCore` using the Android
