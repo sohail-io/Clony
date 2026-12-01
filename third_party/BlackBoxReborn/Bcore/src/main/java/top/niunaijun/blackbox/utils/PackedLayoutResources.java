@@ -1,12 +1,9 @@
 package top.niunaijun.blackbox.utils;
 
 import android.content.Context;
-import android.app.Activity;
-import android.content.ContextWrapper;
 import android.content.res.Resources;
 import android.content.res.XmlResourceParser;
 import android.util.TypedValue;
-import android.view.ContextThemeWrapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -57,54 +54,6 @@ public final class PackedLayoutResources extends Resources {
         }
     }
 
-    /** Replaces the Activity's own ContextImpl resources, which Android may cache separately. */
-    public static void installForActivity(Activity activity) {
-        if (activity == null) return;
-        try {
-            Context context = activity.getBaseContext();
-            while (context instanceof ContextWrapper) {
-                Context next = ((ContextWrapper) context).getBaseContext();
-                if (next == null || next == context) break;
-                context = next;
-            }
-            if (context == null) return;
-            Resources baseContextResources = context.getResources();
-            Resources activityResources = activity.getResources();
-            if (activityResources instanceof PackedLayoutResources) return;
-            Object loadedApk = black.android.app.BRContextImpl.get(context).mPackageInfo();
-            String sourceDir = activity.getApplicationInfo() == null
-                    ? null : activity.getApplicationInfo().sourceDir;
-            try (InputStream ignored = activityResources.getAssets().open("layouts.bin.spo")) {
-                // Activity.getResources() may be an Instagram Resources subclass that
-                // exposes resources initialized by the guest. Preserve that exact impl.
-                PackedLayoutResources packed = new PackedLayoutResources(activityResources,
-                        activity.getPackageName(), sourceDir);
-                black.android.app.BRContextImpl.get(context)._set_mResources(packed);
-                // ContextThemeWrapper caches its own Resources instance. Updating only its
-                // base ContextImpl leaves Activity.getResources() on the stock loader.
-                if (activity instanceof ContextThemeWrapper) {
-                    black.android.view.BRContextThemeWrapper.get(activity)._set_mResources(packed);
-                }
-                if (loadedApk != null) {
-                    black.android.app.BRLoadedApk.get(loadedApk)._set_mResources(packed);
-                }
-                Slog.i(TAG, "activity resources replaced package=" + activity.getPackageName()
-                        + " activity=" + activity.getClass().getName()
-                        + " previous=" + activityResources.getClass().getName()
-                        + " baseContextResources=" + baseContextResources.getClass().getName()
-                        + " activityResources=" + activity.getResources().getClass().getName()
-                        + " assets=" + activityResources.getAssets());
-            } catch (Throwable error) {
-                Slog.d(TAG, "activity has no packed layout bundle package="
-                        + activity.getPackageName() + " activity=" + activity.getClass().getName()
-                        + " reason=" + error.getClass().getSimpleName());
-            }
-        } catch (Throwable error) {
-            Slog.w(TAG, "could not install packed layout resources on activity="
-                    + activity.getClass().getName(), error);
-        }
-    }
-
     @Override
     public XmlResourceParser getLayout(int id) throws NotFoundException {
         TypedValue value = new TypedValue();
@@ -146,28 +95,6 @@ public final class PackedLayoutResources extends Resources {
                     + " path=" + packedPath, error);
             throw new NotFoundException("Could not load packed layout " + safeResourceName(id)
                     + " from " + packedPath + ": " + error);
-        }
-    }
-
-    @Override
-    public CharSequence getText(int id) throws NotFoundException {
-        try {
-            return super.getText(id);
-        } catch (NotFoundException error) {
-            // Instagram 457 has a small block of string IDs in its action-bar views that
-            // are referenced by code/XML but absent from the installed resource table.
-            // Preserve the back label where known and keep other optional view labels from
-            // taking down the whole Activity. Log every fallback with the exact callsite.
-            boolean instagramMissingString = "com.instagram.android".equals(mPackageName)
-                    && (id & 0xffff0000) == 0x7f130000;
-            if (instagramMissingString) {
-                StackTraceElement[] frames = Thread.currentThread().getStackTrace();
-                String callsite = frames.length > 4 ? frames[4].toString() : "unknown";
-                Slog.w(TAG, "missing Instagram string fallback id=0x"
-                        + Integer.toHexString(id) + " callsite=" + callsite);
-                return id == 0x7f134a54 ? "Back" : "";
-            }
-            throw error;
         }
     }
 
