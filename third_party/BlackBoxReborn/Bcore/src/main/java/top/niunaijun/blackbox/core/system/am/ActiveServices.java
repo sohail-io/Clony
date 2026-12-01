@@ -118,12 +118,14 @@ public class ActiveServices {
         ServiceInfo serviceInfo = resolveInfo.serviceInfo;
         boolean isolatedProcess = (serviceInfo.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0;
         String isolatedInstance = isolatedProcess ? processInstanceName : null;
+
         if (processInstanceName != null) {
             Log.i(TAG, "service_instance_route package=" + serviceInfo.packageName
                     + " isolated=" + isolatedProcess
                     + " instance=" + processInstanceName
                     + " result=" + (isolatedInstance == null ? "shared" : "separate_process"));
         }
+
         ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(
                 serviceInfo.packageName,
                 serviceInfo.processName,
