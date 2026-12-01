@@ -188,13 +188,13 @@ static jint readNativeInt(JNIEnv *env, jclass, jlong address) {
     return *reinterpret_cast<jint *>(address);
 }
 
-// Only the listed Binder service caches (permission, vibrator, role, locale, and connectivity) and
-// Activity's read-only FragmentController are exposed. JNI field resolution occurs
+// Only the listed Binder service caches (permission, vibrator, role, locale,
+// connectivity, and credential) and Activity's read-only FragmentController are exposed. JNI field resolution occurs
 // on a new attached thread, where ART does not attribute a filtered lookup to an
 // app Java stack. This is still a normal checked JNI lookup: missing/blocked fields
 // return failure; no ART offsets or raw object memory are inspected or modified.
 enum class FrameworkServiceKind {
-    Permission, Vibrator, RoleManager, LocaleManager, ConnectivityManager, Fragments
+    Permission, Vibrator, RoleManager, LocaleManager, ConnectivityManager, Credential, Fragments
 };
 
 struct FrameworkServiceAccess {
@@ -241,6 +241,12 @@ static void accessFrameworkService(JNIEnv *env, FrameworkServiceAccess *request)
             ownerName = "android/net/ConnectivityManager";
             interfaceName = "android/net/IConnectivityManager";
             signature = "Landroid/net/IConnectivityManager;";
+            fieldName = "mService";
+            break;
+        case FrameworkServiceKind::Credential:
+            ownerName = "android/credentials/CredentialManager";
+            interfaceName = "android/credentials/ICredentialManager";
+            signature = "Landroid/credentials/ICredentialManager;";
             fieldName = "mService";
             break;
         case FrameworkServiceKind::Fragments:
@@ -319,9 +325,10 @@ static jobject frameworkServiceAccess(JNIEnv *env, jobject manager, jstring inte
     const bool localeManager = std::strcmp(name, "android.app.ILocaleManager") == 0;
     const bool connectivityManager = std::strcmp(name, "android.net.IConnectivityManager") == 0;
     const bool fragments = std::strcmp(name, "android.app.FragmentController") == 0;
+    const bool credential = std::strcmp(name, "android.credentials.ICredentialManager") == 0;
     env->ReleaseStringUTFChars(interfaceName, name);
     if ((!permission && !vibrator && !roleManager && !localeManager
-            && !connectivityManager && !fragments)
+            && !connectivityManager && !credential && !fragments)
             || (fragments && write)) {
         return nullptr;
     }
@@ -330,6 +337,7 @@ static jobject frameworkServiceAccess(JNIEnv *env, jobject manager, jstring inte
             : roleManager ? FrameworkServiceKind::RoleManager
             : localeManager ? FrameworkServiceKind::LocaleManager
             : connectivityManager ? FrameworkServiceKind::ConnectivityManager
+            : credential ? FrameworkServiceKind::Credential
             : FrameworkServiceKind::Fragments;
 
     // The build disables C++ exceptions. pthread reports creation failure as an

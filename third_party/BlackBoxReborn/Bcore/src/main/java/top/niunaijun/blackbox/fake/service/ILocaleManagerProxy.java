@@ -18,11 +18,14 @@ import top.niunaijun.blackbox.utils.Slog;
 /** Keeps system app-locale lookups from treating a virtual package as host-owned. */
 public class ILocaleManagerProxy extends BinderInvocationStub {
     private static final String TAG = "ILocaleManagerProxy";
-    private static final String LOCALE_INTERFACE = "android.app.ILocaleManager";
+    private static final String SERVICE_NAME = Context.LOCALE_SERVICE;
+    private static final String SERVICE_INTERFACE = "android.app.ILocaleManager";
+    private static volatile Object sLocaleManagerInterface;
+
     private Object mLocaleManager;
 
     public ILocaleManagerProxy() {
-        super(BRServiceManager.get().getService(Context.LOCALE_SERVICE));
+        super(BRServiceManager.get().getService(SERVICE_NAME));
     }
 
     @Override
@@ -30,14 +33,14 @@ public class ILocaleManagerProxy extends BinderInvocationStub {
         Context context = BlackBoxCore.getContext();
         if (context == null) return null;
 
-        mLocaleManager = context.getSystemService(Context.LOCALE_SERVICE);
+        mLocaleManager = context.getSystemService(SERVICE_NAME);
         if (mLocaleManager == null) {
             Slog.w(TAG, "LocaleManager service is unavailable");
             return null;
         }
 
         try {
-            return FrameworkServiceCache.get(mLocaleManager, LOCALE_INTERFACE);
+            return FrameworkServiceCache.get(mLocaleManager, SERVICE_INTERFACE);
         } catch (Exception error) {
             Slog.e(TAG, "Could not read LocaleManager's cached service", error);
             return null;
@@ -46,13 +49,24 @@ public class ILocaleManagerProxy extends BinderInvocationStub {
 
     @Override
     protected void inject(Object baseInvocation, Object proxyInvocation) {
-        replaceSystemService(Context.LOCALE_SERVICE);
-        if (mLocaleManager == null) return;
+        sLocaleManagerInterface = proxyInvocation;
+        replaceSystemService(SERVICE_NAME);
+        installForContext(BlackBoxCore.getContext());
+    }
+
+    public static void installForContext(Context context) {
+        Object service = sLocaleManagerInterface;
+        if (context == null || service == null) return;
+
+        Object manager = context.getSystemService(SERVICE_NAME);
+        if (manager == null) return;
         try {
-            FrameworkServiceCache.set(mLocaleManager, LOCALE_INTERFACE, proxyInvocation);
-            Slog.i(TAG, "LocaleManager service proxy installed in framework cache");
+            FrameworkServiceCache.set(manager, SERVICE_INTERFACE, service);
+            Slog.i(TAG, "LocaleManager proxy installed for context package="
+                    + context.getPackageName());
         } catch (Exception error) {
-            Slog.w(TAG, "Could not update the cached LocaleManager instance", error);
+            Slog.w(TAG, "Could not install LocaleManager proxy for context package="
+                    + context.getPackageName() + ": " + error.getClass().getSimpleName());
         }
     }
 
