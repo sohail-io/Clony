@@ -5,7 +5,6 @@ import android.content.SharedPreferences;
 
 /** Stores per-copy network identity controls and defaults for future copies. */
 public final class CloneNetworkIdentityStore {
-    public static final String SIM_PROFILE_TEST_PACKAGE = "dubai.blinds.curtains";
     private static final String PREFERENCES = "clone_network_identity_v1";
     private static final String KEY_PREFIX = "network_identity:";
 
@@ -33,7 +32,8 @@ public final class CloneNetworkIdentityStore {
                 preferences.getString(prefix + "simCountryIso", defaults.simCountryIso),
                 preferences.getString(prefix + "simOperatorCode", defaults.simOperatorCode),
                 preferences.getBoolean(prefix + "matchProxyRegion", defaults.matchProxyRegion),
-                preferences.getString(prefix + "proxyCountryIso", defaults.proxyCountryIso)
+                preferences.getString(prefix + "proxyCountryIso", defaults.proxyCountryIso),
+                preferences.getString(prefix + "activeGps", defaults.activeGps)
         );
     }
 
@@ -54,7 +54,8 @@ public final class CloneNetworkIdentityStore {
                 preferences.getString(prefix + "simCountryIso", template.simCountryIso),
                 preferences.getString(prefix + "simOperatorCode", template.simOperatorCode),
                 preferences.getBoolean(prefix + "matchProxyRegion", template.matchProxyRegion),
-                preferences.getString(prefix + "proxyCountryIso", template.proxyCountryIso)
+                preferences.getString(prefix + "proxyCountryIso", template.proxyCountryIso),
+                preferences.getString(prefix + "activeGps", "")
         );
     }
 
@@ -88,7 +89,7 @@ public final class CloneNetworkIdentityStore {
                 current.simCountryIso,
                 current.simOperatorCode,
                 enabled,
-                normalized
+                normalized, current.activeGps
         );
         return write(context, packageName, userId, updated);
     }
@@ -105,6 +106,7 @@ public final class CloneNetworkIdentityStore {
                 .remove(prefix + "simulateSimProfile")
                 .remove(prefix + "simPhoneNumber")
                 .remove(prefix + "simCarrierName")
+                .remove(prefix + "activeGps")
                 .remove(prefix + "simCountryIso")
                 .remove(prefix + "simOperatorCode")
                 .remove(prefix + "matchProxyRegion")
@@ -130,6 +132,7 @@ public final class CloneNetworkIdentityStore {
                 .putBoolean(prefix + "simulateSimProfile", options.simulateSimProfile)
                 .putString(prefix + "simPhoneNumber", options.simPhoneNumber)
                 .putString(prefix + "simCarrierName", options.simCarrierName)
+                .putString(prefix + "activeGps", options.activeGps)
                 .putString(prefix + "simCountryIso", options.simCountryIso)
                 .putString(prefix + "simOperatorCode", options.simOperatorCode)
                 .putBoolean(prefix + "matchProxyRegion", options.matchProxyRegion)
@@ -161,6 +164,7 @@ public final class CloneNetworkIdentityStore {
         public final String simOperatorCode;
         public final boolean matchProxyRegion;
         public final String proxyCountryIso;
+        public final String activeGps;
 
         public Options(
                 boolean changeTelephonyIds,
@@ -176,6 +180,27 @@ public final class CloneNetworkIdentityStore {
                 boolean matchProxyRegion,
                 String proxyCountryIso
         ) {
+            this(changeTelephonyIds, hideSimOperatorInfo, changeWifiMac, hideWifiInfo, hideDnsServers,
+                    simulateSimProfile, simPhoneNumber, simCarrierName, simCountryIso, simOperatorCode,
+                    matchProxyRegion, proxyCountryIso, "");
+        }
+
+        public Options(
+                boolean changeTelephonyIds,
+                boolean hideSimOperatorInfo,
+                boolean changeWifiMac,
+                boolean hideWifiInfo,
+                boolean hideDnsServers,
+                boolean simulateSimProfile,
+                String simPhoneNumber,
+                String simCarrierName,
+                String simCountryIso,
+                String simOperatorCode,
+                boolean matchProxyRegion,
+                String proxyCountryIso,
+                String activeGps
+        ) {
+            this.activeGps = activeGps == null ? "" : activeGps;
             this.changeTelephonyIds = changeTelephonyIds;
             this.hideSimOperatorInfo = hideSimOperatorInfo;
             this.changeWifiMac = changeWifiMac;

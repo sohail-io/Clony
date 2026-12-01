@@ -7,7 +7,10 @@ val generatedLauncherAssetsDir = layout.buildDirectory.dir("generated/launcher-a
 val debugSigningKey = file("${System.getProperty("user.home")}/.android/debug.keystore")
 
 android {
+    sourceSets.getByName("main").java.srcDir(rootProject.file("shared/signalcheck-simulation"))
     namespace = "com.clony"
+    // Keep the supplied NekoBox native binaries byte-for-byte intact.
+    packaging.jniLibs.keepDebugSymbols.add("**/libgojni.so")
     compileSdk {
         version = release(37)
     }
@@ -15,6 +18,8 @@ android {
     defaultConfig {
         applicationId = "com.clony"
         minSdk = 24
+        // The clone runtime and engine must both be available for each advertised ABI.
+        ndk.abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a"))
         // BlackBox relies on reflection access that Android restricts for newer targets.
         // This is suitable for sideloaded research builds, but not current Play publishing.
         targetSdk = 28
@@ -96,14 +101,15 @@ tasks.register<Exec>("buildCloneAliasLauncher") {
 
 tasks.named("preBuild").configure {
     dependsOn(generateLauncherAssets)
-    dependsOn(":proxy-engine:buildEmbeddedCore")
 }
 
 dependencies {
     implementation(project(":nekobox"))
     coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(project(":Bcore"))
-    implementation(files(rootProject.file("proxy-engine/build/embedded/libcore.aar")))
+    implementation(project(":proxy-engine"))
+    implementation("androidx.webkit:webkit:1.14.0")
+    implementation(files(rootProject.file("proxy-engine/libs/nekobox-1.4.2-country-overlay.aar")))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)
@@ -119,6 +125,7 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.browser)
 }
 
 // Keep the test APK installable on current Android without changing the runtime host target.

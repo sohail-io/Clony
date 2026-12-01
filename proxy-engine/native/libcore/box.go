@@ -13,7 +13,6 @@ import (
 	"sync"
 
 	"github.com/matsuridayo/libneko/protect_server"
-	"github.com/matsuridayo/libneko/speedtest"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/boxapi"
 	"github.com/sagernet/sing-box/experimental/libbox/platform"
@@ -71,8 +70,9 @@ type BoxInstance struct {
 	access sync.Mutex
 
 	*box.Box
-	cancel context.CancelFunc
-	state  int
+	cancel       context.CancelFunc
+	probeContext context.Context
+	state        int
 
 	v2api        *boxapi.SbV2rayServer
 	selector     *group.Selector
@@ -112,6 +112,7 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 	b = &BoxInstance{
 		Box:          instance,
 		cancel:       cancel,
+		probeContext: ctx,
 		pauseManager: service.FromContext[pause.Manager](ctx),
 	}
 
@@ -221,17 +222,17 @@ func UrlTest(i *BoxInstance, link string, timeout int32) (latency int32, err err
 		if i.v2api != nil {
 			connectionTracker = i.v2api.StatsService()
 		}
-		return speedtest.UrlTest(boxapi.CreateProxyHttpClient(i.Box, connectionTracker), link, timeout, speedtest.UrlTestStandard_RTT)
+		return singleURLTest(boxapi.CreateProxyHttpClient(i.Box, connectionTracker), link, timeout)
 	}
 	// test direct
 	if mainInstance == nil {
-		return speedtest.UrlTest(boxapi.CreateProxyHttpClient(nil, nil), link, timeout, speedtest.UrlTestStandard_RTT)
+		return singleURLTest(boxapi.CreateProxyHttpClient(nil, nil), link, timeout)
 	}
 	// test mainInstance
 	if mainInstance.v2api != nil {
 		connectionTracker = mainInstance.v2api.StatsService()
 	}
-	return speedtest.UrlTest(boxapi.CreateProxyHttpClient(mainInstance.Box, connectionTracker), link, timeout, speedtest.UrlTestStandard_RTT)
+	return singleURLTest(boxapi.CreateProxyHttpClient(mainInstance.Box, connectionTracker), link, timeout)
 }
 
 var protectCloser io.Closer

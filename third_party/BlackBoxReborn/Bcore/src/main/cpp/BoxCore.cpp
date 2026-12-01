@@ -188,12 +188,10 @@ static jint readNativeInt(JNIEnv *env, jclass, jlong address) {
     return *reinterpret_cast<jint *>(address);
 }
 
-// Only the listed Binder caches and Activity's read-only FragmentController
-// are exposed. JNI field resolution occurs on a new
-// attached thread, where ART does not attribute a filtered lookup to an app
-// Java stack. This is still a normal checked JNI lookup: missing/blocked fields
-// return failure; no ART offsets or raw object memory are inspected or modified.
-enum class FrameworkServiceKind { Permission, Vibrator, Fragments, Credential, Locale };
+// Whitelist the framework service caches this JNI helper can read or update.
+enum class FrameworkServiceKind {
+    Permission, Vibrator, RoleManager, ConnectivityManager, Fragments, Credential, Locale
+};
 
 struct FrameworkServiceAccess {
     JavaVM *vm;
@@ -221,6 +219,18 @@ static void accessFrameworkService(JNIEnv *env, FrameworkServiceAccess *request)
             ownerName = "android/os/SystemVibratorManager";
             interfaceName = "android/os/IVibratorManagerService";
             signature = "Landroid/os/IVibratorManagerService;";
+            fieldName = "mService";
+            break;
+        case FrameworkServiceKind::RoleManager:
+            ownerName = "android/app/role/RoleManager";
+            interfaceName = "android/app/role/IRoleManager";
+            signature = "Landroid/app/role/IRoleManager;";
+            fieldName = "mService";
+            break;
+        case FrameworkServiceKind::ConnectivityManager:
+            ownerName = "android/net/ConnectivityManager";
+            interfaceName = "android/net/IConnectivityManager";
+            signature = "Landroid/net/IConnectivityManager;";
             fieldName = "mService";
             break;
         case FrameworkServiceKind::Fragments:
@@ -307,14 +317,19 @@ static jobject frameworkServiceAccess(JNIEnv *env, jobject manager, jstring inte
     if (name == nullptr) return nullptr;
     const bool permission = std::strcmp(name, "android.permission.IPermissionManager") == 0;
     const bool vibrator = std::strcmp(name, "android.os.IVibratorManagerService") == 0;
+    const bool roleManager = std::strcmp(name, "android.app.role.IRoleManager") == 0;
+    const bool locale = std::strcmp(name, "android.app.ILocaleManager") == 0;
+    const bool connectivityManager = std::strcmp(name, "android.net.IConnectivityManager") == 0;
     const bool fragments = std::strcmp(name, "android.app.FragmentController") == 0;
     const bool credential = std::strcmp(name, "android.credentials.ICredentialManager") == 0;
-    const bool locale = std::strcmp(name, "android.app.ILocaleManager") == 0;
     env->ReleaseStringUTFChars(interfaceName, name);
-    if ((!permission && !vibrator && !fragments && !credential && !locale)
+    if ((!permission && !vibrator && !roleManager && !connectivityManager
+            && !fragments && !credential && !locale)
             || (fragments && write)) return nullptr;
     const FrameworkServiceKind kind = permission ? FrameworkServiceKind::Permission
             : vibrator ? FrameworkServiceKind::Vibrator
+            : roleManager ? FrameworkServiceKind::RoleManager
+            : connectivityManager ? FrameworkServiceKind::ConnectivityManager
             : fragments ? FrameworkServiceKind::Fragments
             : credential ? FrameworkServiceKind::Credential : FrameworkServiceKind::Locale;
 

@@ -5,13 +5,18 @@ sing-box engine for each Clony virtual app process. Clony keeps its per-copy
 proxy settings. The engine exposes a local SOCKS5 inbound to Clony's socket
 hook and sends those connections through the configured SOCKS5 or HTTP outbound.
 
-The pinned NekoBox source expects companion sing-box and libneko repositories
-and the MatsuriDayo gomobile fork. `build_core.sh` checks out the upstream
-revisions used by NekoBox, builds `libcore.aar`, and Gradle packages it in Clony.
-The build needs Go 1.24 or newer, Git, the Android SDK/NDK, and network access
-to GitHub and the Go module proxy. The script selects Go 1.24.0 through Go's
-toolchain support, even when a newer Go launcher is installed. The generated
-AAR is a build output and is not checked into the repository.
+Clony packages the Java bindings and native engine from
+`libs/nekobox-1.4.2-country-overlay.aar`. The archive comes from the build of
+`NekoBox-1.4.2-country-overlay-universal.apk`; its ARM32 and ARM64 `libgojni.so`
+files are rebuilt from `native/libcore` with 16 KB ELF and RELRO alignment.
+Clony packages those ARM libraries, which are supported by its clone runtime.
+The pinned archive SHA-256 is
+`13e27c756a05d66777e2d35d3decafd0948b566be215ebded2c3b36a3189eb79`.
+
+The corresponding Go sources are in `native/libcore/`. Developers can build a
+local ARM archive with `:proxy-engine:buildEmbeddedCore` using the Android
+SDK/NDK, Git, Go and the MatsuriDayo gomobile fork. Normal Android Studio
+builds use the pinned project-local archive.
 
 Source revisions: [NekoBox](https://github.com/MatsuriDayo/NekoBoxForAndroid),
 [sing-box](https://github.com/MatsuriDayo/sing-box) at

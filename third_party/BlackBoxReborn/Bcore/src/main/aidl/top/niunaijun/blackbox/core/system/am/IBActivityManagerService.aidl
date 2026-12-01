@@ -20,6 +20,7 @@ import top.niunaijun.blackbox.entity.am.RunningServiceInfo;
 interface IBActivityManagerService {
     AppConfig initProcess(String packageName, String processName, int userId);
     void restartProcess(String packageName, String processName, int userId);
+    void restartProcessWithInstance(String packageName, String processName, int userId, String instanceName);
 
     void startActivity(in Intent intent, int userId);
     boolean moveTaskToFront(String packageName, int userId);
@@ -30,6 +31,7 @@ interface IBActivityManagerService {
     int stopService(in Intent intent,in String resolvedType, int userId);
 
     Intent bindService(in Intent service, in IBinder binder, String resolvedType, int userId);
+    Intent bindServiceWithInstance(in Intent service, in IBinder binder, String resolvedType, int userId, String instanceName);
     void unbindService(in IBinder binder, int userId);
 
     void stopServiceToken(in ComponentName className, in IBinder token, int userId);

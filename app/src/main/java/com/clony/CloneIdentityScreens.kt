@@ -1,6 +1,10 @@
 package com.clony
 
 import java.util.Locale
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,14 +16,22 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,7 +44,7 @@ import top.niunaijun.blackbox.core.CloneNetworkIdentityStore
 
 internal data class CloneHardwareIdentitySettings(
     val hideCpuGpuInfo: Boolean = false,
-    val randomizeBatteryLevel: Boolean = false
+    val randomizeBatteryLevel: Boolean = true,
 ) {
     fun toStoreOptions() = CloneHardwareIdentityStore.Options(hideCpuGpuInfo, randomizeBatteryLevel)
 
@@ -51,12 +63,12 @@ internal data class CloneNetworkIdentitySettings(
     val hideWifiInfo: Boolean = false,
     val hideDnsServers: Boolean = false,
     val simulateSimProfile: Boolean = false,
-    val simPhoneNumber: String = "",
     val simCarrierName: String = "",
     val simCountryIso: String = "",
     val simOperatorCode: String = "",
     val matchProxyRegion: Boolean = false,
-    val proxyCountryIso: String = ""
+    val proxyCountryIso: String = "",
+    val activeGps: String = ""
 ) {
     fun toStoreOptions() = CloneNetworkIdentityStore.Options(
         changeTelephonyIds,
@@ -65,12 +77,13 @@ internal data class CloneNetworkIdentitySettings(
         hideWifiInfo,
         hideDnsServers,
         simulateSimProfile,
-        simPhoneNumber,
+        "",
         simCarrierName,
         simCountryIso,
         simOperatorCode,
         matchProxyRegion,
-        proxyCountryIso
+        proxyCountryIso,
+        activeGps
     )
 
     companion object {
@@ -81,12 +94,12 @@ internal data class CloneNetworkIdentitySettings(
             hideWifiInfo = options.hideWifiInfo,
             hideDnsServers = options.hideDnsServers,
             simulateSimProfile = options.simulateSimProfile,
-            simPhoneNumber = options.simPhoneNumber,
             simCarrierName = options.simCarrierName,
             simCountryIso = options.simCountryIso,
             simOperatorCode = options.simOperatorCode,
             matchProxyRegion = options.matchProxyRegion,
-            proxyCountryIso = options.proxyCountryIso
+            proxyCountryIso = options.proxyCountryIso,
+            activeGps = options.activeGps
         )
     }
 }
@@ -156,6 +169,8 @@ internal fun IdentityTrackingOperationsScreen(
 
 @Composable
 internal fun DeviceProfileHardwareScreen(
+    simulationPackage: String,
+    simulationUser: Int?,
     appLabel: String,
     editingCloneName: String?,
     settings: CloneHardwareIdentitySettings,
@@ -175,6 +190,9 @@ internal fun DeviceProfileHardwareScreen(
                     "Set hardware privacy defaults for new $appLabel copies. Existing copies keep their saved settings."
                 }
             )
+        }
+        if (simulationUser != null) {
+            item { SignalCheckSimulationSettings(simulationPackage, simulationUser) }
         }
         item { IdentityGroupHeading("Hardware details") }
         item {
@@ -222,7 +240,7 @@ internal fun NetworkRadioIdentityScreen(
         item {
             IdentityToggleCard(
                 title = "Change IMEI / IMSI",
-                description = "Use private values for this copy. When off, IMEI and IMSI are hidden. TikViral never returns the phone's real hardware IDs.",
+                description = "Use private values for this copy. When off, IMEI and IMSI are hidden unless SIM profile emulation is active, which reports synthetic values. Clony never returns the phone's real hardware IDs.",
                 checked = settings.changeTelephonyIds,
                 onCheckedChange = { onSettingsChange(settings.copy(changeTelephonyIds = it)) }
             )
@@ -263,6 +281,18 @@ internal fun ConnectionOperatorInfoScreen(
     settings: CloneNetworkIdentitySettings,
     onSettingsChange: (CloneNetworkIdentitySettings) -> Unit
 ) {
+    val context = LocalContext.current
+    val countries = SimProfileDirectory.countries
+    val selectedCountry = remember(settings.simCountryIso) {
+        countries.firstOrNull { it.iso.equals(settings.simCountryIso.trim(), ignoreCase = true) }
+    }
+    val selectedSimProfile = selectedCountry?.carrier?.takeIf {
+        it.carrierName == settings.simCarrierName && it.operatorCode == settings.simOperatorCode
+    }
+    var showSimProfilePicker by remember { mutableStateOf(false) }
+    var showNetworkCodes by remember(selectedCountry?.iso) { mutableStateOf(false) }
+    var enableProfileAfterPick by remember { mutableStateOf(false) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
@@ -282,14 +312,80 @@ internal fun ConnectionOperatorInfoScreen(
         item {
             IdentityStatusCard(
                 title = "SIM and network country",
-                description = if (settings.matchProxyRegion) {
+                description = if (settings.simulateSimProfile && selectedSimProfile != null) {
+                    "This copy reports ${selectedSimProfile.countryName}, ${selectedSimProfile.carrierName}, MCC/MNC ${selectedSimProfile.operatorCode}, a phone number, a ready SIM state, and synthetic SIM identifiers. Its time zone follows the selected SIM country."
+                } else if (settings.simulateSimProfile && selectedCountry != null) {
+                    "This copy reports ${selectedCountry.name} (${selectedCountry.iso.uppercase(Locale.ROOT)}) as its SIM and network country, and uses a matching time zone."
+                } else if (settings.simulateSimProfile) {
+                    "The saved SIM profile is not in the current catalog. Choose a supported country to continue."
+                } else if (settings.matchProxyRegion) {
                     "This copy reports ${settings.proxyCountryIso.uppercase(Locale.ROOT)} for SIM and network country, and suppresses local SIM, operator and cell details."
                 } else {
                     "This copy reports the device's SIM and network country."
                 },
-                status = if (settings.matchProxyRegion) "Proxy matched" else "Device region",
-                active = settings.matchProxyRegion
+                status = when {
+                    settings.simulateSimProfile && selectedCountry != null -> "Simulated"
+                    settings.simulateSimProfile -> "Choose country"
+                    settings.matchProxyRegion -> "Proxy matched"
+                    else -> "Device region"
+                },
+                active = settings.simulateSimProfile || settings.matchProxyRegion
             )
+        }
+        item {
+            IdentityToggleCard(
+                title = "Simulate SIM profile",
+                description = if (settings.simulateSimProfile && selectedSimProfile != null) {
+                    "Report the carrier, country, MCC/MNC, SPN, phone number, and ready SIM state. IMSI, ICCID, and IMEI are synthetic. The time zone follows the SIM country; GPS and proxy routing stay unchanged."
+                } else {
+                    "Choose the SIM and network country. When enabled, the time zone follows that country. Countries with a bundled carrier also provide carrier details."
+                },
+                checked = settings.simulateSimProfile,
+                onCheckedChange = { enabled ->
+                    if (!enabled) {
+                        onSettingsChange(settings.copy(simulateSimProfile = false))
+                    } else if (selectedCountry != null) {
+                        onSettingsChange(settings.copy(simulateSimProfile = true))
+                    } else {
+                        enableProfileAfterPick = true
+                        showSimProfilePicker = true
+                    }
+                }
+            )
+        }
+        item {
+            DetailActionCard(
+                title = "Country and carrier",
+                description = selectedCountry?.details ?: "Choose the country reported by this copy.",
+                value = selectedCountry?.name ?: "Choose",
+                onClick = { showSimProfilePicker = true }
+            )
+        }
+        item {
+            DetailActionCard(
+                title = "Clony permissions",
+                description = "Manage the Android permissions shared by apps running inside Clony.",
+                value = "Open settings",
+                onClick = {
+                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null)))
+                }
+            )
+        }
+        item(key = "mock-gps-${selectedCountry?.iso.orEmpty()}") {
+            MockGpsControl(selectedCountry?.let { simRegionLocations[it.iso] }, settings.activeGps) {
+                onSettingsChange(settings.copy(activeGps = it))
+            }
+        }
+        if (selectedCountry != null) {
+            item {
+                DetailActionCard(
+                    title = "MCC/MNC reference",
+                    description = "Look up mobile network codes for ${selectedCountry.name}.",
+                    value = "View",
+                    onClick = { showNetworkCodes = true }
+                )
+            }
         }
         item {
             IdentityToggleCard(
@@ -308,6 +404,123 @@ internal fun ConnectionOperatorInfoScreen(
             )
         }
     }
+
+    if (showNetworkCodes && selectedCountry != null) {
+        val groups = countryNetworkCodes[selectedCountry.iso].orEmpty()
+        AlertDialog(
+            onDismissRequest = { showNetworkCodes = false },
+            title = { Text("${selectedCountry.name} network codes") },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (groups.isEmpty()) {
+                        item { Text("No operational or allocated MCC/MNC pair is listed for this country in the bundled registry.") }
+                    }
+                    items(groups, key = NetworkCodeGroup::mcc) { group ->
+                        Column {
+                            Text("MCC ${group.mcc}", fontWeight = FontWeight.SemiBold)
+                            Text("MNC ${group.mncs}")
+                        }
+                    }
+                    item { Text("Source: MCC-MNC.dev · CC BY-SA 4.0", style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showNetworkCodes = false }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showSimProfilePicker) {
+        SimProfilePickerDialog(
+            countries = SimProfileDirectory.pickerCountries,
+            onDismiss = {
+                showSimProfilePicker = false
+                enableProfileAfterPick = false
+            },
+            onSelect = { country ->
+                onSettingsChange(
+                    settings.copy(
+                        simulateSimProfile = settings.simulateSimProfile || enableProfileAfterPick,
+                        simCarrierName = country.carrier?.carrierName.orEmpty(),
+                        simCountryIso = country.iso,
+                        simOperatorCode = country.carrier?.operatorCode.orEmpty()
+                    )
+                )
+                showSimProfilePicker = false
+                enableProfileAfterPick = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun SimProfilePickerDialog(
+    countries: List<SimCountryOption>,
+    onDismiss: () -> Unit,
+    onSelect: (SimCountryOption) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filteredCountries = remember(query, countries) {
+        val term = query.trim()
+        countries.filter { country ->
+            country.name.contains(term, ignoreCase = true) ||
+                country.iso.contains(term, ignoreCase = true) ||
+                country.carrier?.carrierName?.contains(term, ignoreCase = true) == true
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Choose a country") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Search country or carrier") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                    if (filteredCountries.isEmpty()) {
+                        item {
+                            Text(
+                                "No supported country matches that search.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+                        }
+                    } else {
+                        items(filteredCountries, key = SimCountryOption::iso) { country ->
+                            TextButton(
+                                onClick = { onSelect(country) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        "${country.name} (${country.iso.uppercase(Locale.ROOT)})",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        country.details,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable

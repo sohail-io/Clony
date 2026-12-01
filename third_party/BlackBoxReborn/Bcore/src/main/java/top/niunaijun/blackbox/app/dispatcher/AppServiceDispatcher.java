@@ -234,8 +234,13 @@ public class AppServiceDispatcher {
                 // Android may recreate a bound service without first invoking our
                 // provider. Restore through the server so its PID/slot record is
                 // refreshed too; never attach a stale owner token locally.
-                BlackBoxCore.getBActivityManager().restartProcess(serviceInfo.packageName,
-                        serviceInfo.processName, proxyServiceRecord.mUserId);
+                if (expected != null && expected.processInstanceName != null) {
+                    BlackBoxCore.getBActivityManager().restartProcessWithInstance(serviceInfo.packageName,
+                            serviceInfo.processName, proxyServiceRecord.mUserId, expected.processInstanceName);
+                } else {
+                    BlackBoxCore.getBActivityManager().restartProcess(serviceInfo.packageName,
+                            serviceInfo.processName, proxyServiceRecord.mUserId);
+                }
                 config = BActivityThread.getAppConfig();
             }
             validateServiceConfig(config, serviceInfo, proxyServiceRecord.mUserId);
@@ -256,7 +261,7 @@ public class AppServiceDispatcher {
     private static Intent makeProxyIntent(ProxyServiceRecord record) {
         Intent intent = new Intent();
         ProxyServiceRecord.saveStub(intent, record.mServiceIntent, record.mServiceInfo,
-                record.mToken, record.mUserId, record.mStartId);
+                record.mToken, record.mUserId, record.mStartId, record.mInstanceName);
         return intent;
     }
 

@@ -3,6 +3,7 @@ package top.niunaijun.blackbox.fake.service;
 import android.content.Context;
 import android.os.LocaleList;
 
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
 import black.android.os.BRServiceManager;
@@ -14,10 +15,10 @@ import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.FrameworkServiceCache;
 import top.niunaijun.blackbox.utils.Slog;
 
-/** Keeps a cloned app's own locale query inside its virtual package identity. */
+/** Keeps cloned app locale lookups inside their virtual package identity. */
 public final class ILocaleManagerProxy extends BinderInvocationStub {
     private static final String TAG = "LocaleManagerStub";
-    private static final String SERVICE_NAME = "locale";
+    private static final String SERVICE_NAME = Context.LOCALE_SERVICE;
     private static final String SERVICE_INTERFACE = "android.app.ILocaleManager";
     private static volatile Object sLocaleManagerInterface;
 
@@ -27,11 +28,19 @@ public final class ILocaleManagerProxy extends BinderInvocationStub {
 
     @Override
     protected Object getWho() {
-        Object manager = BlackBoxCore.getContext().getSystemService(SERVICE_NAME);
+        Context context = BlackBoxCore.getContext();
+        if (context == null) return null;
+        Object manager = context.getSystemService(SERVICE_NAME);
+        if (manager == null) {
+            Slog.w(TAG, "LocaleManager service is unavailable");
+            return null;
+        }
         try {
             return FrameworkServiceCache.get(manager, SERVICE_INTERFACE);
         } catch (ReflectiveOperationException error) {
-            throw new IllegalStateException("Cannot obtain locale manager service", error);
+            Slog.w(TAG, "Could not read LocaleManager's cached service: "
+                    + error.getClass().getSimpleName());
+            return null;
         }
     }
 
@@ -42,6 +51,11 @@ public final class ILocaleManagerProxy extends BinderInvocationStub {
         installForContext(BlackBoxCore.getContext());
     }
 
+    @Override
+    public boolean isBadEnv() {
+        return false;
+    }
+
     public static void installForContext(Context context) {
         Object service = sLocaleManagerInterface;
         if (context == null || service == null) return;
@@ -50,26 +64,31 @@ public final class ILocaleManagerProxy extends BinderInvocationStub {
         try {
             FrameworkServiceCache.set(manager, SERVICE_INTERFACE, service);
         } catch (ReflectiveOperationException error) {
-            Slog.w(TAG, "Could not install locale proxy for context package="
+            Slog.w(TAG, "Could not install LocaleManager proxy for context package="
                     + context.getPackageName() + ": " + error.getClass().getSimpleName());
         }
-    }
-
-    @Override
-    public boolean isBadEnv() {
-        return false;
     }
 
     @ProxyMethod("getApplicationLocales")
     public static class GetApplicationLocales extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            String clonePackage = BActivityThread.getAppPackageName();
-            if (clonePackage != null && args != null && args.length > 0
-                    && clonePackage.equals(args[0])) {
+            String virtualPackage = BActivityThread.getAppPackageName();
+            if (args != null && args.length > 0 && args[0] instanceof String
+                    && virtualPackage != null && virtualPackage.equals(args[0])) {
                 return LocaleList.getEmptyLocaleList();
             }
-            return method.invoke(who, args);
+            try {
+                return method.invoke(who, args);
+            } catch (InvocationTargetException error) {
+                Throwable cause = error.getCause();
+                if (cause instanceof SecurityException) {
+                    Slog.w(TAG, "Denied app locale lookup; returning system default for package="
+                            + (args != null && args.length > 0 ? args[0] : "unknown"));
+                    return LocaleList.getEmptyLocaleList();
+                }
+                throw error;
+            }
         }
     }
 }

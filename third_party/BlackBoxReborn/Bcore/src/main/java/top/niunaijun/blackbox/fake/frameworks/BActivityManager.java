@@ -84,6 +84,15 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
         }
     }
 
+    public void restartProcessWithInstance(String packageName, String processName, int userId, String instanceName) {
+        try {
+            IBActivityManagerService service = getService();
+            if (service != null) service.restartProcessWithInstance(packageName, processName, userId, instanceName);
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+    }
+
     public void startActivity(Intent intent, int userId) {
         int retryCount = 0;
         final int maxRetries = 3;
@@ -238,6 +247,19 @@ public class BActivityManager extends BlackManager<IBActivityManagerService> {
             IBActivityManagerService serviceManager = getService();
             if (serviceManager != null) {
                 return serviceManager.bindService(service, binder, resolvedType, userId);
+            }
+        } catch (RemoteException e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    public Intent bindServiceWithInstance(Intent service, IBinder binder, String resolvedType, int userId,
+                                          String instanceName) {
+        try {
+            IBActivityManagerService serviceManager = getService();
+            if (serviceManager != null) {
+                return serviceManager.bindServiceWithInstance(service, binder, resolvedType, userId, instanceName);
             }
         } catch (RemoteException e) {
             e.printStackTrace();

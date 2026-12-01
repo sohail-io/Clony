@@ -32,6 +32,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "Clony"
 include(":app")
+include(":signal-check")
 include(":proxy-engine")
 include(":nekobox")
 include(":Bcore")

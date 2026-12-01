@@ -28,9 +28,20 @@ val buildEmbeddedCore by tasks.registering(Exec::class) {
     inputs.property("libnekoCommit", "1c47a3af71990a7b2192e03292b4d246c308ef0b")
     outputs.file(embeddedCore)
 
-    commandLine("bash", file("build_core.sh").absolutePath, embeddedCore.get().asFile.absolutePath)
+    val configuredBash = providers.environmentVariable("BASH_EXECUTABLE").orNull
+    val bash = if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
+        val programFiles = File(System.getenv("ProgramFiles"))
+        val javaBin = File(System.getProperty("java.home"), "bin")
+        val goBin = programFiles.resolve("Go/bin")
+        val pathKey = environment.keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "Path"
+        environment(pathKey, listOf(javaBin.path, environment[pathKey], goBin.path).filterNotNull().joinToString(File.pathSeparator))
+        environment("ANDROID_HOME", androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath)
+
+        configuredBash ?: programFiles.resolve("Git/bin/bash.exe").takeIf { it.isFile }?.absolutePath
+            ?: throw GradleException("Install Git for Windows or set BASH_EXECUTABLE to the full path of Git Bash.")
+    } else {
+        configuredBash ?: "bash"
+    }
+    commandLine(bash, file("build_core.sh").invariantSeparatorsPath, embeddedCore.get().asFile.invariantSeparatorsPath)
 }
 
-tasks.named("preBuild").configure {
-    dependsOn(buildEmbeddedCore)
-}

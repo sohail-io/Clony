@@ -15,6 +15,8 @@ import top.niunaijun.blackbox.proxy.ProxyManifest;
 public class ProcessRecord extends Binder {
     public final ApplicationInfo info;
     final public String processName;
+    public final String processInstanceName;
+    final public String processKey;
     public IBActivityThread bActivityThread;
     public IInterface appThread;
     public int uid;
@@ -27,8 +29,15 @@ public class ProcessRecord extends Binder {
     public ConditionVariable initLock = new ConditionVariable();
 
     public ProcessRecord(ApplicationInfo info, String processName) {
+        this(info, processName, null);
+    }
+
+    public ProcessRecord(ApplicationInfo info, String processName, String processInstanceName) {
         this.info = info;
         this.processName = processName;
+        this.processInstanceName = processInstanceName;
+        this.processKey = processInstanceName == null || processInstanceName.isEmpty()
+                ? processName : processName + "#isolated:" + processInstanceName;
     }
 
     public int getCallingBUid() {
@@ -48,6 +57,7 @@ public class ProcessRecord extends Binder {
         AppConfig config = new AppConfig();
         config.packageName = info.packageName;
         config.processName = processName;
+        config.processInstanceName = processInstanceName;
         config.bpid = bpid;
         config.buid = buid;
         config.uid = uid;

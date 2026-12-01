@@ -336,6 +336,15 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     }
 
     @Override
+    public Intent bindServiceWithInstance(Intent service, IBinder binder, String resolvedType, int userId,
+                                          String instanceName) throws RemoteException {
+        UserSpace userSpace = getOrCreateSpaceLocked(userId);
+        synchronized (userSpace.mActiveServices) {
+            return userSpace.mActiveServices.bindService(service, binder, resolvedType, userId, instanceName);
+        }
+    }
+
+    @Override
     public void unbindService(IBinder binder, int userId) throws RemoteException {
         UserSpace userSpace = getOrCreateSpaceLocked(userId);
         synchronized (userSpace.mActiveServices) {
@@ -362,6 +371,12 @@ public class BActivityManagerService extends IBActivityManagerService.Stub imple
     @Override
     public void restartProcess(String packageName, String processName, int userId) throws RemoteException {
         BProcessManagerService.get().restartAppProcess(packageName, processName, userId);
+    }
+
+    @Override
+    public void restartProcessWithInstance(String packageName, String processName, int userId,
+                                           String instanceName) throws RemoteException {
+        BProcessManagerService.get().restartAppProcess(packageName, processName, userId, instanceName);
     }
 
     @Override
