@@ -54,6 +54,10 @@ public class NativeCore {
     /** Hides SIM and mobile operator identity properties for the active virtual copy. */
     public static native boolean setHideSimOperatorInfo(boolean hide);
 
+    /** Supplies the active virtual copy's SIM identity to property-backed Android telephony APIs. */
+    public static native boolean setSimOperatorIdentity(
+            boolean enabled, int phoneCount, String carrierName, String countryIso, String operatorCode);
+
     private static native boolean setBuildPropsNative(String[] propertyNames, String[] values);
 
     /** Applies per-copy Android build properties and Java-visible OS/build version values. */

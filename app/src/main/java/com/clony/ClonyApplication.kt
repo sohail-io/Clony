@@ -2,11 +2,6 @@ package com.clony
 
 import android.app.Application
 import android.app.Activity
-import android.content.ComponentName
-import android.content.Intent
-import android.content.ServiceConnection
-import android.net.Uri
-import android.os.IBinder
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -278,10 +273,6 @@ class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
                 Log.i(TRACE_TAG, "virtualApp stage=beforeOnCreate package=" + packageName +
                     " process=" + processName + " userId=" + userId)
                 val firstRunObservers = mutableMapOf<Activity, () -> Unit>()
-                val gpsConnections = mutableMapOf<Activity, ServiceConnection>()
-                fun releaseGps(activity: Activity) {
-                    gpsConnections.remove(activity)?.let { this@ClonyApplication.unbindService(it) }
-                }
                 application?.registerActivityLifecycleCallbacks(object :
                     Application.ActivityLifecycleCallbacks {
                     override fun onActivityCreated(activity: Activity, state: android.os.Bundle?) {
@@ -298,23 +289,6 @@ class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
                             "org.chromium.chrome.browser.firstrun.FirstRunActivity" && activity !in firstRunObservers) {
                             firstRunObservers[activity] = watchChromeFirstRunCompletion(activity)
                         }
-                        if (packageName != null && activity !in gpsConnections) {
-                            val connection = object : ServiceConnection {
-                                override fun onServiceConnected(name: ComponentName, binder: IBinder) = Unit
-                                override fun onServiceDisconnected(name: ComponentName) = Unit
-                            }
-                            // A distinct binding per resumed activity also releases on guest process death.
-                            val intent = Intent(this@ClonyApplication, MockGpsService::class.java)
-                                .setData(Uri.parse("clony-gps://activity/${java.util.UUID.randomUUID()}"))
-                                .putExtra("copyPackage", packageName).putExtra("copyUser", userId)
-                            try {
-                                if (this@ClonyApplication.bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
-                                    gpsConnections[activity] = connection
-                                }
-                            } catch (e: RuntimeException) {
-                                Log.w(TRACE_TAG, "Could not bind the copy's GPS session", e)
-                            }
-                        }
                         SimpleCrashFix.onVirtualActivityResumed(activity)
                         recaptchaWebCompatibilityPackage?.let {
                             RecaptchaWebCompatibility.attach(activity, it, userId)
@@ -322,7 +296,6 @@ class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
                     }
                     override fun onActivityPaused(activity: Activity) {
                         firstRunObservers.remove(activity)?.invoke()
-                        releaseGps(activity)
                         SimpleCrashFix.onVirtualActivityPaused(activity)
                     }
                     override fun onActivityStopped(activity: Activity) = Unit
@@ -332,7 +305,6 @@ class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
                     ) = Unit
                     override fun onActivityDestroyed(activity: Activity) {
                         firstRunObservers.remove(activity)?.invoke()
-                        releaseGps(activity)
                         RecaptchaWebCompatibility.detach(activity)
                         SimpleCrashFix.onVirtualActivityDestroyed(activity)
                     }

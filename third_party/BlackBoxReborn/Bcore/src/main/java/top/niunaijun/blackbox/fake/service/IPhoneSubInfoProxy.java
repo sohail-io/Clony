@@ -2,36 +2,33 @@ package top.niunaijun.blackbox.fake.service;
 
 import java.lang.reflect.Method;
 
-import black.android.telephony.BRTelephonyManager;
+import black.android.os.BRServiceManager;
+import black.com.android.internal.telephony.BRIPhoneSubInfoStub;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.core.CloneNetworkIdentityStore;
-import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
+import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
 
 
-public class IPhoneSubInfoProxy extends ClassInvocationStub {
+public class IPhoneSubInfoProxy extends BinderInvocationStub {
     public static final String TAG = "IPhoneSubInfoProxy";
+    private static final String SERVICE_NAME = "iphonesubinfo";
 
     public IPhoneSubInfoProxy() {
-        if (BRTelephonyManager.get()._check_sServiceHandleCacheEnabled() != null) {
-            BRTelephonyManager.get()._set_sServiceHandleCacheEnabled(true);
-        }
-        if (BRTelephonyManager.get()._check_getSubscriberInfoService() != null) {
-            BRTelephonyManager.get().getSubscriberInfoService();
-        }
+        super(BRServiceManager.get().getService(SERVICE_NAME));
     }
 
     @Override
     protected Object getWho() {
-        return BRTelephonyManager.get().sIPhoneSubInfo();
+        return BRIPhoneSubInfoStub.get().asInterface(BRServiceManager.get().getService(SERVICE_NAME));
     }
 
     @Override
     protected void inject(Object baseInvocation, Object proxyInvocation) {
-        BRTelephonyManager.get()._set_sIPhoneSubInfo(proxyInvocation);
+        replaceSystemService(SERVICE_NAME);
     }
 
     @Override
@@ -57,12 +54,7 @@ public class IPhoneSubInfoProxy extends ClassInvocationStub {
     private static Object simSerialNumber(Object who, Method method, Object[] args) throws Throwable {
         CloneNetworkIdentityStore.Options options = ITelephonyManagerProxy.identityOptions();
         if (ITelephonyManagerProxy.isSimProfileActive(options)) {
-            return VirtualDeviceIdentity.getProfileIccid(
-                    BlackBoxCore.getContext(),
-                    BActivityThread.getAppPackageName(),
-                    BActivityThread.getUserId(),
-                    options.simOperatorCode
-            );
+            return ITelephonyManagerProxy.simulatedIccid(options);
         }
         if (options.hideSimOperatorInfo || options.matchProxyRegion) return null;
         return method.invoke(who, args);

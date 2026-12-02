@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Environment;
 import android.os.Process;
+import android.telephony.TelephonyManager;
 import android.text.TextUtils;
 import android.util.Log;
 
@@ -137,7 +138,38 @@ public class IOCore {
                     + " proxy_country=" + (networkOptions.matchProxyRegion ? networkOptions.proxyCountryIso : "none"));
         }
         NativeCore.setHideCpuGpuInfo(hardwareOptions.hideCpuGpuInfo);
-        NativeCore.setHideSimOperatorInfo(networkOptions.hideSimOperatorInfo);
+        boolean hasSimCountry = networkOptions.simulateSimProfile
+                && networkOptions.simCountryIso.matches("(?i)[a-z]{2}");
+        boolean hasSimCarrier = networkOptions.simCarrierName != null
+                && !networkOptions.simCarrierName.trim().isEmpty()
+                && networkOptions.simOperatorCode != null
+                && networkOptions.simOperatorCode.matches("[0-9]{5,6}");
+        int simPropertySlotCount = 1;
+        try {
+            TelephonyManager telephonyManager = context.getSystemService(TelephonyManager.class);
+            if (telephonyManager != null) {
+                simPropertySlotCount = Math.max(1, Math.min(4, telephonyManager.getPhoneCount()));
+            }
+        } catch (RuntimeException ignored) {
+            // Single-slot fallback still supports the standard primary phone ID.
+        }
+        boolean simIdentityApplied = NativeCore.setSimOperatorIdentity(
+                hasSimCountry,
+                simPropertySlotCount,
+                hasSimCarrier ? networkOptions.simCarrierName.trim() : "",
+                hasSimCountry ? networkOptions.simCountryIso.trim().toLowerCase(java.util.Locale.ROOT) : "",
+                hasSimCarrier ? networkOptions.simOperatorCode.trim() : "");
+        if (!simIdentityApplied) {
+            Log.w("ClonyCloneIdentity", "event=sim_property_identity_apply_failed package="
+                    + packageName + " userId=" + BlackBoxCore.getUserId());
+        } else if (hasSimCountry) {
+            Log.i("ClonyCloneIdentity", "event=sim_property_identity_applied package="
+                    + packageName + " userId=" + BlackBoxCore.getUserId()
+                    + " carrier_profile=" + hasSimCarrier + " property_slots=" + simPropertySlotCount);
+        }
+        // A selected profile takes precedence over the older option that blanks
+        // the device's carrier properties. The profile handles those values itself.
+        NativeCore.setHideSimOperatorInfo(networkOptions.hideSimOperatorInfo && !hasSimCountry);
 
         try {
             ApplicationInfo packageInfo = BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, PackageManager.GET_META_DATA, BlackBoxCore.getUserId());

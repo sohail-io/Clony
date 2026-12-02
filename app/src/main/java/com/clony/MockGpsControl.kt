@@ -22,9 +22,13 @@ internal fun MockGpsControl(region: SimRegionLocation?, activeGps: String = "", 
     val context = LocalContext.current
     var open by rememberSaveable { mutableStateOf(false) }
     val saved = TestCoordinates.fromSetting(activeGps, region)
+    val automaticEnabled = activeGps.isNotBlank() && !activeGps.equals("off", ignoreCase = true)
     var latitude by rememberSaveable(region, activeGps) { mutableStateOf((saved?.latitude ?: region?.latitude)?.toString().orEmpty()) }
     var longitude by rememberSaveable(region, activeGps) { mutableStateOf((saved?.longitude ?: region?.longitude)?.toString().orEmpty()) }
-    DetailActionCard("Mock GPS", MockGpsService.status.ifEmpty { if (activeGps.isEmpty()) "Test device-wide GPS with coordinates." else "Automatic GPS enabled while this copy is open." },
+    DetailActionCard("Mock GPS", MockGpsService.status.ifEmpty {
+        if (automaticEnabled) "This copy returns its configured coordinates to location requests."
+        else "Configure the location returned to this copy."
+    },
         if (MockGpsService.active) "Manage" else "Open", onClick = { open = true })
     if (!open) return
     val point = TestCoordinates.parse(latitude, longitude)
@@ -33,7 +37,7 @@ internal fun MockGpsControl(region: SimRegionLocation?, activeGps: String = "", 
         title = { Text("Mock GPS") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Select Clony as the mock location app in Android Developer options. While active, these coordinates apply to the whole device.")
+                Text("Saved coordinates are returned inside this copy. The 2-minute test below publishes a device-wide location and requires Clony to be selected in Android Developer options.")
                 if (region != null) Text("SIM region preset · ${region.city} (GeoNames)")
                 OutlinedTextField(latitude, { latitude = it }, singleLine = true,
                     label = { Text("Latitude (−90 to 90)") })
@@ -42,11 +46,11 @@ internal fun MockGpsControl(region: SimRegionLocation?, activeGps: String = "", 
                 TextButton(enabled = point != null, onClick = {
                     point?.let { onSave(it.settingFor(region)) }
                     open = false
-                }) { Text("Use while copy is open") }
-                if (activeGps.isNotEmpty()) TextButton(onClick = {
-                    onSave("")
+                }) { Text("Use in this copy") }
+                if (automaticEnabled || region != null) TextButton(onClick = {
+                    onSave("off")
                     open = false
-                }) { Text("Turn off automatic GPS") }
+                }) { Text("Turn off mock GPS for this copy") }
                 if (MockGpsService.status.isNotEmpty()) Text(MockGpsService.status)
                 if (MockGpsService.active) TextButton(onClick = { MockGpsService.stop(context) }) { Text("Stop test") }
             }

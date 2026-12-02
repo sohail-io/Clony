@@ -28,6 +28,8 @@ static std::unordered_map<std::string, std::string> custom_build_props;
 static std::mutex custom_build_props_mutex;
 static std::atomic<bool> hide_cpu_gpu_info(false);
 static std::atomic<bool> hide_sim_operator_info(false);
+static std::mutex sim_operator_identity_mutex;
+static std::unordered_map<std::string, std::string> sim_operator_identity_properties;
 static std::atomic<bool> gl_get_string_hook_installed(false);
 static const unsigned char* (*orig_gl_get_string)(unsigned int name) = nullptr;
 
@@ -56,6 +58,83 @@ static bool is_sim_operator_identity_property(const char *name) {
     for (int index = 0; identityProperties[index] != nullptr; index++) {
         size_t prefixLength = strlen(identityProperties[index]);
         if (strncmp(name, identityProperties[index], prefixLength) == 0) return true;
+    }
+    return false;
+}
+
+static bool property_index(const char *name, const std::string &baseName, int *slotIndex) {
+    if (name == nullptr) return false;
+    size_t baseLength = baseName.size();
+    if (strncmp(name, baseName.c_str(), baseLength) != 0) return false;
+    if (name[baseLength] == '\0') {
+        if (slotIndex != nullptr) *slotIndex = -1;
+        return true;
+    }
+    if (name[baseLength] != '.') return false;
+    const char *suffix = name + baseLength + 1;
+    if (*suffix == '\0') return false;
+    int parsedIndex = 0;
+    for (; *suffix != '\0'; ++suffix) {
+        if (*suffix < '0' || *suffix > '9') return false;
+        if (parsedIndex < 1000) parsedIndex = parsedIndex * 10 + (*suffix - '0');
+    }
+    if (slotIndex != nullptr) *slotIndex = parsedIndex;
+    return true;
+}
+
+static bool property_value_for_name(
+        const char *name, const std::string &baseName, const std::string &slots,
+        std::string *value) {
+    int index = -1;
+    if (!property_index(name, baseName, &index)) return false;
+    if (index < 0) {
+        *value = slots;
+        return true;
+    }
+    size_t start = 0;
+    for (int slot = 0; slot < index; ++slot) {
+        size_t separator = slots.find(',', start);
+        if (separator == std::string::npos) {
+            value->clear();
+            return true;
+        }
+        start = separator + 1;
+    }
+    size_t end = slots.find(',', start);
+    *value = slots.substr(start, end == std::string::npos ? std::string::npos : end - start);
+    return true;
+}
+
+static std::string repeat_property_for_slots(const std::string &value, int phoneCount) {
+    int slots = phoneCount < 1 ? 1 : (phoneCount > 4 ? 4 : phoneCount);
+    std::string result;
+    for (int slot = 0; slot < slots; ++slot) {
+        if (slot > 0) result.append(",");
+        result.append(value);
+    }
+    return result;
+}
+
+static bool copy_sim_operator_property(const char *name, char *value) {
+    if (name == nullptr || value == nullptr) return false;
+    std::lock_guard<std::mutex> lock(sim_operator_identity_mutex);
+    for (const auto &entry : sim_operator_identity_properties) {
+        std::string resolvedValue;
+        if (!property_value_for_name(name, entry.first, entry.second, &resolvedValue)) continue;
+        size_t length = resolvedValue.size();
+        if (length >= PROP_VALUE_MAX) length = PROP_VALUE_MAX - 1;
+        memcpy(value, resolvedValue.data(), length);
+        value[length] = '\0';
+        return true;
+    }
+    return false;
+}
+
+static bool find_sim_operator_property(const char *name, std::string *value) {
+    if (name == nullptr || value == nullptr) return false;
+    std::lock_guard<std::mutex> lock(sim_operator_identity_mutex);
+    for (const auto &entry : sim_operator_identity_properties) {
+        if (property_value_for_name(name, entry.first, entry.second, value)) return true;
     }
     return false;
 }
@@ -227,6 +306,77 @@ Java_top_niunaijun_blackbox_core_NativeCore_setHideSimOperatorInfo(
     return JNI_TRUE;
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_top_niunaijun_blackbox_core_NativeCore_setSimOperatorIdentity(
+        JNIEnv *env, jclass, jboolean enabled, jint phoneCount, jstring carrierName,
+        jstring countryIso, jstring operatorCode) {
+    std::string carrier;
+    std::string country;
+    std::string operatorNumeric;
+    const char *carrierChars = carrierName == nullptr ? nullptr : env->GetStringUTFChars(carrierName, nullptr);
+    const char *countryChars = countryIso == nullptr ? nullptr : env->GetStringUTFChars(countryIso, nullptr);
+    const char *operatorChars = operatorCode == nullptr ? nullptr : env->GetStringUTFChars(operatorCode, nullptr);
+    if ((carrierName != nullptr && carrierChars == nullptr)
+            || (countryIso != nullptr && countryChars == nullptr)
+            || (operatorCode != nullptr && operatorChars == nullptr)) {
+        if (carrierChars != nullptr) env->ReleaseStringUTFChars(carrierName, carrierChars);
+        if (countryChars != nullptr) env->ReleaseStringUTFChars(countryIso, countryChars);
+        if (operatorChars != nullptr) env->ReleaseStringUTFChars(operatorCode, operatorChars);
+        return JNI_FALSE;
+    }
+    if (carrierChars != nullptr) carrier.assign(carrierChars);
+    if (countryChars != nullptr) country.assign(countryChars);
+    if (operatorChars != nullptr) operatorNumeric.assign(operatorChars);
+    if (carrierChars != nullptr) env->ReleaseStringUTFChars(carrierName, carrierChars);
+    if (countryChars != nullptr) env->ReleaseStringUTFChars(countryIso, countryChars);
+    if (operatorChars != nullptr) env->ReleaseStringUTFChars(operatorCode, operatorChars);
+
+    bool validCountry = country.size() == 2
+            && ((country[0] >= 'a' && country[0] <= 'z') || (country[0] >= 'A' && country[0] <= 'Z'))
+            && ((country[1] >= 'a' && country[1] <= 'z') || (country[1] >= 'A' && country[1] <= 'Z'));
+    bool hasCarrier = !carrier.empty() || !operatorNumeric.empty();
+    bool validOperator = operatorNumeric.size() >= 5 && operatorNumeric.size() <= 6;
+    for (char digit : operatorNumeric) {
+        if (digit < '0' || digit > '9') validOperator = false;
+    }
+    bool valid = enabled != JNI_TRUE || (validCountry
+            && (hasCarrier ? (!carrier.empty() && validOperator && carrier.find(',') == std::string::npos)
+                           : operatorNumeric.empty()));
+    if (!valid) return JNI_FALSE;
+
+    std::unordered_map<std::string, std::string> nextProperties;
+    if (enabled == JNI_TRUE) {
+        std::string normalizedCountry = country;
+        for (char &character : normalizedCountry) {
+            if (character >= 'A' && character <= 'Z') character = static_cast<char>(character - 'A' + 'a');
+        }
+        nextProperties["gsm.sim.operator.iso-country"] = repeat_property_for_slots(normalizedCountry, phoneCount);
+        nextProperties["gsm.operator.iso-country"] = repeat_property_for_slots(normalizedCountry, phoneCount);
+        nextProperties["ril.operator.iso-country"] = repeat_property_for_slots(normalizedCountry, phoneCount);
+        if (hasCarrier) {
+            nextProperties["gsm.sim.operator.alpha"] = repeat_property_for_slots(carrier, phoneCount);
+            nextProperties["gsm.operator.alpha"] = repeat_property_for_slots(carrier, phoneCount);
+            nextProperties["ril.operator.alpha"] = repeat_property_for_slots(carrier, phoneCount);
+            nextProperties["gsm.sim.operator.numeric"] = repeat_property_for_slots(operatorNumeric, phoneCount);
+            nextProperties["gsm.operator.numeric"] = repeat_property_for_slots(operatorNumeric, phoneCount);
+            nextProperties["ril.operator.numeric"] = repeat_property_for_slots(operatorNumeric, phoneCount);
+            nextProperties["gsm.sim.state"] = repeat_property_for_slots("READY", phoneCount);
+        } else {
+            nextProperties["gsm.sim.operator.alpha"] = "";
+            nextProperties["gsm.operator.alpha"] = "";
+            nextProperties["ril.operator.alpha"] = "";
+            nextProperties["gsm.sim.operator.numeric"] = "";
+            nextProperties["gsm.operator.numeric"] = "";
+            nextProperties["ril.operator.numeric"] = "";
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(sim_operator_identity_mutex);
+        sim_operator_identity_properties.swap(nextProperties);
+    }
+    return JNI_TRUE;
+}
+
 static bool set_version_string_field(JNIEnv *env, jclass versionClass,
                                      const char *fieldName, const char *value) {
     if (fieldName == nullptr || value == nullptr) return true;
@@ -262,6 +412,9 @@ static bool set_version_int_field(JNIEnv *env, jclass versionClass,
 }
 
 int my_system_property_get(const char *name, char *value) {
+    if (copy_sim_operator_property(name, value)) {
+        return static_cast<int>(strlen(value));
+    }
     if (hide_sim_operator_info.load() && is_sim_operator_identity_property(name)) {
         value[0] = '\0';
         return 0;
@@ -302,7 +455,9 @@ int my_system_property_get(const char *name, char *value) {
 int my_system_property_read(const prop_info *info, char *name, char *value) {
     if (orig_system_property_read == nullptr) return 0;
     int length = orig_system_property_read(info, name, value);
-    if (length >= 0 && name != nullptr && value != nullptr
+    if (length >= 0 && copy_sim_operator_property(name, value)) {
+        length = static_cast<int>(strlen(value));
+    } else if (length >= 0 && name != nullptr && value != nullptr
             && hide_sim_operator_info.load() && is_sim_operator_identity_property(name)) {
         value[0] = '\0';
         length = 0;
@@ -335,6 +490,11 @@ static void property_read_callback_thunk(
         void *cookie, const char *name, const char *value, uint32_t serial) {
     PropertyReadCallbackContext *context =
             static_cast<PropertyReadCallbackContext *>(cookie);
+    std::string simulatedValue;
+    if (find_sim_operator_property(name, &simulatedValue)) {
+        context->callback(context->cookie, name, simulatedValue.c_str(), serial);
+        return;
+    }
     if (hide_sim_operator_info.load() && is_sim_operator_identity_property(name)) {
         context->callback(context->cookie, name, "", serial);
         return;

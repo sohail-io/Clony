@@ -254,23 +254,41 @@ public final class VirtualDeviceIdentity {
         String callingCode;
         int nationalNumberLength;
         switch (normalizedCountry) {
+            case "au": callingCode = "61"; nationalNumberLength = 9; break;
+            case "ar": callingCode = "54"; nationalNumberLength = 11; break;
             case "bd": callingCode = "880"; nationalNumberLength = 10; break;
             case "br": callingCode = "55"; nationalNumberLength = 11; break;
+            case "ca": callingCode = "1"; nationalNumberLength = 10; break;
             case "cn": callingCode = "86"; nationalNumberLength = 11; break;
+            case "co": callingCode = "57"; nationalNumberLength = 10; break;
+            case "dz": callingCode = "213"; nationalNumberLength = 9; break;
             case "de": callingCode = "49"; nationalNumberLength = 10; break;
+            case "eg": callingCode = "20"; nationalNumberLength = 10; break;
             case "et": callingCode = "251"; nationalNumberLength = 9; break;
             case "fr": callingCode = "33"; nationalNumberLength = 9; break;
+            case "gb": callingCode = "44"; nationalNumberLength = 10; break;
             case "in": callingCode = "91"; nationalNumberLength = 10; break;
             case "id": callingCode = "62"; nationalNumberLength = 10; break;
             case "ir": callingCode = "98"; nationalNumberLength = 10; break;
+            case "it": callingCode = "39"; nationalNumberLength = 10; break;
             case "jp": callingCode = "81"; nationalNumberLength = 10; break;
+            case "kr": callingCode = "82"; nationalNumberLength = 10; break;
+            case "my": callingCode = "60"; nationalNumberLength = 9; break;
             case "mx": callingCode = "52"; nationalNumberLength = 10; break;
             case "ng": callingCode = "234"; nationalNumberLength = 10; break;
             case "pk": callingCode = "92"; nationalNumberLength = 10; break;
+            case "ph": callingCode = "63"; nationalNumberLength = 10; break;
+            case "pl": callingCode = "48"; nationalNumberLength = 9; break;
             case "ru": callingCode = "7"; nationalNumberLength = 10; break;
+            case "sa": callingCode = "966"; nationalNumberLength = 9; break;
+            case "sg": callingCode = "65"; nationalNumberLength = 8; break;
+            case "za": callingCode = "27"; nationalNumberLength = 9; break;
+            case "es": callingCode = "34"; nationalNumberLength = 9; break;
+            case "th": callingCode = "66"; nationalNumberLength = 9; break;
             case "tr": callingCode = "90"; nationalNumberLength = 10; break;
             case "ae": callingCode = "971"; nationalNumberLength = 9; break;
             case "us": callingCode = "1"; nationalNumberLength = 10; break;
+            case "vn": callingCode = "84"; nationalNumberLength = 9; break;
             default: return null;
         }
         byte[] digest = derive(
