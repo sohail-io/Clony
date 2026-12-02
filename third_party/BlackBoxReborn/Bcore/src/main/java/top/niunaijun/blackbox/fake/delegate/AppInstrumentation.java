@@ -9,6 +9,7 @@ import android.content.pm.ActivityInfo;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.PersistableBundle;
+import android.view.View;
 import android.util.Log;
 
 import java.lang.reflect.Field;
@@ -127,6 +128,13 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         ContextCompat.fix(activity);
         ActivityCompat.fix(activity);
         if ("com.instagram.android".equals(activity.getPackageName())) {
+            disableInstagramContentCapture(activity);
+        }
+        if (top.niunaijun.blackbox.utils.compat.BuildCompat.isU()
+                && "com.instagram.android".equals(activity.getPackageName())) {
+            top.niunaijun.blackbox.fake.service.ICredentialManagerProxy.installForContext(activity);
+        }
+        if ("com.instagram.android".equals(activity.getPackageName())) {
             PackedLayoutResources.installForActivity(activity);
             Log.i("InstagramProfilePhoto", "activity create stage=created activity="
                     + activity.getClass().getName() + " resources="
@@ -163,6 +171,27 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             PackedLayoutResources.installForActivity(activity);
         }
         CloneStaticTextOverlay.attach(activity);
+    }
+
+    private static void disableInstagramContentCapture(Activity activity) {
+        disableInstagramContentCapture(activity, activity.getWindow().getDecorView());
+    }
+
+    public static boolean disableInstagramContentCapture(android.content.Context context,
+                                                          View decor) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q
+                || context == null || !"com.instagram.android".equals(context.getPackageName())) {
+            return false;
+        }
+        android.view.contentcapture.ContentCaptureManager manager = context.getSystemService(
+                android.view.contentcapture.ContentCaptureManager.class);
+        if (manager != null) manager.setContentCaptureEnabled(false);
+        if (decor != null) decor.setImportantForContentCapture(
+                View.IMPORTANT_FOR_CONTENT_CAPTURE_NO);
+        boolean disabled = manager == null || !manager.isContentCaptureEnabled();
+        Log.i("InstagramContentCapture", "disabled package=" + context.getPackageName()
+                + " manager=" + disabled);
+        return disabled;
     }
 
     @Override

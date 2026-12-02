@@ -30,6 +30,7 @@ public final class ICredentialManagerProxy extends BinderInvocationStub {
             "android.permission.CREDENTIAL_MANAGER_SET_ALLOWED_PROVIDERS";
     private static final String NO_CREDENTIAL_TYPE =
             "android.credentials.GetCredentialException.TYPE_NO_CREDENTIAL";
+    private static final String INSTAGRAM_PACKAGE = "com.instagram.android";
     private static volatile Object sCredentialManagerInterface;
 
     public ICredentialManagerProxy() {
@@ -112,6 +113,14 @@ public final class ICredentialManagerProxy extends BinderInvocationStub {
 
             Slog.d(TAG, "CredentialManager route method=" + method.getName()
                     + " package=" + packageName + " user=" + BActivityThread.getUserId());
+            // Instagram's passkey lookup launches the host Google credential chooser from a
+            // virtual activity. That chooser cannot complete the virtual app flow, so report
+            // the normal empty result and let Instagram continue with its password form.
+            if (completeInstagramPasskeyFallback(packageName, args[1])) {
+                Slog.i(TAG, "CredentialManager fallback=NO_CREDENTIAL package=" + packageName
+                        + " reason=virtual-passkey-chooser");
+                return null;
+            }
             if (completeNoCredentialFallback(args[0], args[1], true,
                     hasAllowedProvidersPermission())) {
                 Slog.i(TAG, "CredentialManager fallback=NO_CREDENTIAL package=" + packageName
@@ -138,6 +147,13 @@ public final class ICredentialManagerProxy extends BinderInvocationStub {
                         + " user=" + BActivityThread.getUserId());
                 return null;
             }
+        }
+
+        public static boolean completeInstagramPasskeyFallback(String packageName,
+                                                                Object callback) throws Throwable {
+            if (!INSTAGRAM_PACKAGE.equals(packageName)) return false;
+            deliverNoCredential(callback);
+            return true;
         }
 
         private static boolean isAllowedProvidersPermissionDenied(Throwable error) {

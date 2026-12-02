@@ -3,8 +3,10 @@ package top.niunaijun.blackbox.utils;
 import android.app.Activity;
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.res.ColorStateList;
 import android.content.res.Resources;
 import android.content.res.XmlResourceParser;
+import android.graphics.drawable.Drawable;
 import android.util.TypedValue;
 import android.view.ContextThemeWrapper;
 
@@ -202,6 +204,59 @@ public final class PackedLayoutResources extends Resources {
             }
             throw error;
         }
+    }
+
+    @Override
+    public Drawable getDrawable(int id) throws NotFoundException {
+        return mBase.getDrawable(id);
+    }
+
+    @Override
+    public Drawable getDrawable(int id, Theme theme) throws NotFoundException {
+        return mBase.getDrawable(id, theme);
+    }
+
+    @Override
+    public Drawable getDrawableForDensity(int id, int density) throws NotFoundException {
+        return mBase.getDrawableForDensity(id, density);
+    }
+
+    @Override
+    public Drawable getDrawableForDensity(int id, int density, Theme theme)
+            throws NotFoundException {
+        return mBase.getDrawableForDensity(id, density, theme);
+    }
+
+    @Override
+    public ColorStateList getColorStateList(int id) throws NotFoundException {
+        return mBase.getColorStateList(id);
+    }
+
+    @Override
+    public ColorStateList getColorStateList(int id, Theme theme) throws NotFoundException {
+        return mBase.getColorStateList(id, theme);
+    }
+
+    @Override
+    public int getColor(int id) throws NotFoundException {
+        return mBase.getColor(id);
+    }
+
+    @Override
+    public int getColor(int id, Theme theme) throws NotFoundException {
+        return mBase.getColor(id, theme);
+    }
+
+    @Override
+    public void getValue(int id, TypedValue outValue, boolean resolveRefs)
+            throws NotFoundException {
+        mBase.getValue(id, outValue, resolveRefs);
+    }
+
+    @Override
+    public void getValueForDensity(int id, int density, TypedValue outValue,
+                                   boolean resolveRefs) throws NotFoundException {
+        mBase.getValueForDensity(id, density, outValue, resolveRefs);
     }
 
     private byte[] getLayoutBundle() throws Exception {
