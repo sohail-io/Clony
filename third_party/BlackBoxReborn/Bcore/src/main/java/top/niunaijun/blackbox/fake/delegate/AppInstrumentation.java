@@ -149,6 +149,9 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     public void callActivityOnCreate(Activity activity, Bundle icicle, PersistableBundle persistentState) {
         checkActivity(activity);
         super.callActivityOnCreate(activity, icicle, persistentState);
+        if ("com.instagram.android".equals(activity.getPackageName())) {
+            PackedLayoutResources.installForActivity(activity);
+        }
         CloneStaticTextOverlay.attach(activity);
     }
 
@@ -156,6 +159,9 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
         checkActivity(activity);
         super.callActivityOnCreate(activity, icicle);
+        if ("com.instagram.android".equals(activity.getPackageName())) {
+            PackedLayoutResources.installForActivity(activity);
+        }
         CloneStaticTextOverlay.attach(activity);
     }
 
@@ -163,6 +169,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     public void callApplicationOnCreate(Application app) {
         checkHCallback();
         super.callApplicationOnCreate(app);
+        PackedLayoutResources.installForApplication(app);
     }
 
     public Activity newActivity(ClassLoader cl, String className, Intent intent) throws InstantiationException, IllegalAccessException, ClassNotFoundException {

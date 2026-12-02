@@ -66,14 +66,16 @@ public final class PackedLayoutResources extends Resources {
      * intact.
      */
     public static void installForActivity(Activity activity) {
-        if (activity == null || activity.getResources() instanceof PackedLayoutResources) return;
+        if (activity == null) return;
         try {
             Resources activityResources = activity.getResources();
             String sourceDir = activity.getApplicationInfo() == null
                     ? null : activity.getApplicationInfo().sourceDir;
             try (InputStream ignored = activityResources.getAssets().open("layouts.bin.spo")) {
-                PackedLayoutResources packed = new PackedLayoutResources(activityResources,
-                        activity.getPackageName(), sourceDir);
+                PackedLayoutResources packed = activityResources instanceof PackedLayoutResources
+                        ? (PackedLayoutResources) activityResources
+                        : new PackedLayoutResources(activityResources,
+                                activity.getPackageName(), sourceDir);
                 Context context = activity.getBaseContext();
                 while (context instanceof ContextWrapper) {
                     Context next = ((ContextWrapper) context).getBaseContext();
@@ -100,6 +102,41 @@ public final class PackedLayoutResources extends Resources {
         } catch (Throwable error) {
             Slog.w(TAG, "could not install activity packed layout resources activity="
                     + activity.getClass().getName(), error);
+        }
+    }
+
+    /** Rebinds the application context after the guest Application initializes its resources. */
+    public static void installForApplication(android.app.Application application) {
+        if (application == null || !"com.instagram.android".equals(application.getPackageName())) {
+            return;
+        }
+        Context context = application.getBaseContext();
+        while (context instanceof ContextWrapper) {
+            Context next = ((ContextWrapper) context).getBaseContext();
+            if (next == null || next == context) break;
+            context = next;
+        }
+        if (context == null) return;
+        try {
+            Object loadedApk = black.android.app.BRContextImpl.get(context).mPackageInfo();
+            Resources base = context.getResources();
+            String sourceDir = application.getApplicationInfo() == null
+                    ? null : application.getApplicationInfo().sourceDir;
+            try (InputStream ignored = base.getAssets().open("layouts.bin.spo")) {
+                PackedLayoutResources packed = base instanceof PackedLayoutResources
+                        ? (PackedLayoutResources) base
+                        : new PackedLayoutResources(base, application.getPackageName(), sourceDir);
+                black.android.app.BRContextImpl.get(context)._set_mResources(packed);
+                if (loadedApk != null) {
+                    black.android.app.BRLoadedApk.get(loadedApk)._set_mResources(packed);
+                }
+                Slog.i(TAG, "application packed layout support installed package="
+                        + application.getPackageName() + " context=" + context.getClass().getName()
+                        + " previous=" + base.getClass().getName());
+            }
+        } catch (Throwable error) {
+            Slog.w(TAG, "could not install application packed layout resources package="
+                    + application.getPackageName(), error);
         }
     }
 
