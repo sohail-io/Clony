@@ -18,6 +18,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -39,6 +40,9 @@ public class IOCore {
     private static final IOCore sIOCore = new IOCore();
     private static final TrieTree mTrieTree = new TrieTree();
     private static final TrieTree sBlackTree = new TrieTree();
+    private static final Object MEDIA_PATH_LOCK = new Object();
+    private static final int MAX_MEDIA_STORE_PATHS = 8192;
+    private static final LinkedHashSet<String> sMediaStorePaths = new LinkedHashSet<>();
     private final Map<String, String> mRedirectMap = new LinkedHashMap<>();
 
     private static final Map<String, Map<String, String>> sCachePackageRedirect = new HashMap<>();
@@ -70,6 +74,29 @@ public class IOCore {
         if (TextUtils.isEmpty(path))
             return;
         sBlackTree.add(path);
+    }
+
+    public void clearMediaStorePaths() {
+        synchronized (MEDIA_PATH_LOCK) {
+            sMediaStorePaths.clear();
+        }
+    }
+
+    public void registerMediaStorePath(String path) {
+        if (TextUtils.isEmpty(path) || !path.startsWith("/")) return;
+        synchronized (MEDIA_PATH_LOCK) {
+            sMediaStorePaths.add(path);
+            while (sMediaStorePaths.size() > MAX_MEDIA_STORE_PATHS) {
+                sMediaStorePaths.remove(sMediaStorePaths.iterator().next());
+            }
+        }
+    }
+
+    public boolean isMediaStorePath(String path) {
+        if (TextUtils.isEmpty(path)) return false;
+        synchronized (MEDIA_PATH_LOCK) {
+            return sMediaStorePaths.contains(path);
+        }
     }
 
     public String redirectPath(String path) {
@@ -123,6 +150,7 @@ public class IOCore {
     
 
     public void enableRedirect(Context context) {
+        clearMediaStorePaths();
         Map<String, String> rule = new LinkedHashMap<>();
         Set<String> blackRule = new HashSet<>();
         String packageName = context.getPackageName();

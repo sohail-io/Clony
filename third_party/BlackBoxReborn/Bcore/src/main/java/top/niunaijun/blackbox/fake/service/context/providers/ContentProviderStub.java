@@ -120,7 +120,7 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
             throw e.getCause();
         }
     }
-    
+
     private Object getSafeDefaultValue(String methodName) {
         switch (methodName) {
             case "query":

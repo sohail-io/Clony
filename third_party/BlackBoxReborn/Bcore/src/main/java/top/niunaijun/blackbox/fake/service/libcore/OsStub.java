@@ -54,7 +54,9 @@ public class OsStub extends ClassInvocationStub {
                 String redirected = null;
                 if (args[i] instanceof String && ((String) args[i]).startsWith("/")) {
                     original = (String) args[i];
-                    redirected = IOCore.get().redirectPath(original);
+                    boolean mediaStoreRead = IOCore.get().isMediaStorePath(original)
+                            && isReadOnlyFileOperation(method.getName(), args);
+                    redirected = mediaStoreRead ? original : IOCore.get().redirectPath(original);
                     args[i] = redirected;
                 } else if (args[i] instanceof String) {
                     original = (String) args[i];
@@ -89,6 +91,31 @@ public class OsStub extends ClassInvocationStub {
 
     private static boolean isProfileCropPath(String path) {
         return path != null && (path.contains("profileHeader") || path.contains("sd_can_write"));
+    }
+
+    private static boolean isReadOnlyFileOperation(String methodName, Object[] args) {
+        switch (methodName) {
+            case "access":
+            case "faccessat":
+            case "stat":
+            case "stat64":
+            case "lstat":
+            case "lstat64":
+            case "statvfs":
+            case "fstatat":
+            case "readlink":
+            case "opendir":
+                return true;
+            case "open":
+            case "openat":
+                int flagsIndex = "open".equals(methodName) ? 1 : 2;
+                return args != null && args.length > flagsIndex && args[flagsIndex] instanceof Number
+                        && ((((Number) args[flagsIndex]).intValue() & 3) == 0);
+            case "fopen":
+                return args != null && args.length > 1 && "r".equals(args[1]);
+            default:
+                return false;
+        }
     }
 
     @ProxyMethod("getuid")

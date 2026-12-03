@@ -94,6 +94,10 @@ public class IPermissionManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (args != null && args.length > 0 && args[0] instanceof String
+                    && HostRuntimePermissions.isCaptureOrMediaPermission((String) args[0])) {
+                args[0] = HostRuntimePermissions.getHostPermission((String) args[0]);
+            }
             HostRuntimePermissions.rewriteCurrentClonePackage(args);
             return method.invoke(who, args);
         }

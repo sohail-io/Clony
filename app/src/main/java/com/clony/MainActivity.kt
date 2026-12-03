@@ -1652,6 +1652,7 @@ private fun ClonyHomeRedesigned(
     var proxySheetApp by remember { mutableStateOf<AppTile?>(null) }
     var containerChoiceApp by remember { mutableStateOf<AppTile?>(null) }
     var deleteApp by remember { mutableStateOf<AppTile?>(null) }
+    var permissionsApp by remember { mutableStateOf<AppTile?>(null) }
     var showBuildProps by remember { mutableStateOf(false) }
     var cloneFeatureScreen by remember { mutableStateOf(CloneFeatureScreen.CLONE_SETTINGS) }
     var cloneCount by remember { mutableStateOf(1) }
@@ -2207,6 +2208,7 @@ private fun ClonyHomeRedesigned(
                                                     ?.let { openSystemApp(it, app) }
                                             },
                                             onProxy = { proxySheetApp = app },
+                                            onPermissions = { permissionsApp = app },
                                             onPin = { onPinClone(app) },
                                             onDelete = { deleteApp = app }
                                         )
@@ -2322,6 +2324,9 @@ private fun ClonyHomeRedesigned(
             confirmButton = { TextButton(onClick = { onDeleteClone(app); deleteApp = null }) { Text("Delete Clone", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { deleteApp = null }) { Text("Cancel") } }
         )
+    }
+    permissionsApp?.let { app ->
+        ClonePermissionsDialog(app, onDismiss = { permissionsApp = null })
     }
 }
 
@@ -2713,6 +2718,7 @@ private fun AppGridTile(
     onRestart: () -> Unit,
     onEditClone: () -> Unit,
     onProxy: () -> Unit,
+    onPermissions: () -> Unit,
     onPin: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -2751,6 +2757,13 @@ private fun AppGridTile(
                 expanded = actionsExpanded,
                 onDismissRequest = { actionsExpanded = false }
             ) {
+                DropdownMenuItem(
+                    text = { Text("Permissions") },
+                    onClick = {
+                        actionsExpanded = false
+                        onPermissions()
+                    }
+                )
                 if (app.packageName == "com.android.chrome") {
                     DropdownMenuItem(
                         text = { Text("Restart copy") },
@@ -2845,6 +2858,112 @@ private fun AppGridTile(
         }
         }
     }
+}
+
+@Composable
+private fun ClonePermissionsDialog(app: AppTile, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var permissionRows by remember(app.packageName, app.virtualUserId) {
+        mutableStateOf<List<ClonePermissionStatus>?>(null)
+    }
+    LaunchedEffect(app.packageName, app.virtualUserId) {
+        val userId = app.virtualUserId ?: return@LaunchedEffect
+        permissionRows = withContext(Dispatchers.IO) {
+            runCatching {
+                val info = BlackBoxCore.getBPackageManager().getPackageInfo(
+                    app.packageName,
+                    android.content.pm.PackageManager.GET_PERMISSIONS,
+                    userId
+                )
+                val requested = info?.requestedPermissions.orEmpty()
+                val commonPermissions = listOf(
+                    "android.permission.CAMERA",
+                    "android.permission.READ_EXTERNAL_STORAGE",
+                    "android.permission.READ_MEDIA_IMAGES",
+                    "android.permission.READ_MEDIA_VIDEO",
+                    "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+                    "android.permission.READ_MEDIA_AUDIO",
+                    "android.permission.RECORD_AUDIO",
+                    "android.permission.ACCESS_COARSE_LOCATION",
+                    "android.permission.ACCESS_FINE_LOCATION",
+                    "android.permission.READ_CONTACTS",
+                    "android.permission.READ_PHONE_STATE",
+                    "android.permission.POST_NOTIFICATIONS"
+                )
+                (commonPermissions + requested).distinct().map { permission ->
+                    val index = requested.indexOf(permission)
+                    val status = when {
+                        index < 0 -> "Not requested"
+                        BlackBoxCore.getContext().checkSelfPermission(permission) ==
+                            android.content.pm.PackageManager.PERMISSION_GRANTED -> "Granted"
+                        else -> "Not granted"
+                    }
+                    ClonePermissionStatus(permission, clonePermissionLabel(permission), status)
+                }
+            }.getOrNull().orEmpty()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${app.displayName} permissions") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "Shows this copy’s requested permissions and Clony’s Android grant for each. Some virtualized permissions may be handled separately by Clony.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                when {
+                    permissionRows == null -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    permissionRows!!.isEmpty() -> Text("Permission details are unavailable.")
+                    else -> permissionRows!!.forEach { row ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(row.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            }
+                            Text(
+                                row.status,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (row.status == "Granted") MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = android.net.Uri.fromParts("package", context.packageName, null)
+                })
+            }) { Text("Clony Android permissions") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+private data class ClonePermissionStatus(val permission: String, val label: String, val status: String)
+
+private fun clonePermissionLabel(permission: String): String = when (permission) {
+    "android.permission.CAMERA" -> "Camera"
+    "android.permission.READ_EXTERNAL_STORAGE" -> "Photos and videos (legacy)"
+    "android.permission.READ_MEDIA_IMAGES" -> "Photos"
+    "android.permission.READ_MEDIA_VIDEO" -> "Videos"
+    "android.permission.READ_MEDIA_VISUAL_USER_SELECTED" -> "Selected photos and videos"
+    "android.permission.READ_MEDIA_AUDIO" -> "Music and audio"
+    "android.permission.RECORD_AUDIO" -> "Microphone"
+    "android.permission.ACCESS_COARSE_LOCATION" -> "Approximate location"
+    "android.permission.ACCESS_FINE_LOCATION" -> "Precise location"
+    "android.permission.READ_CONTACTS" -> "Contacts"
+    "android.permission.READ_PHONE_STATE" -> "Phone"
+    "android.permission.POST_NOTIFICATIONS" -> "Notifications"
+    else -> permission.substringAfterLast('.').lowercase(Locale.ROOT)
+        .split('_').joinToString(" ") { part -> part.replaceFirstChar { it.titlecase(Locale.ROOT) } }
 }
 
 @Composable

@@ -1,5 +1,6 @@
 package top.niunaijun.blackbox.utils;
 
+import android.os.Build;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 
@@ -22,6 +23,30 @@ public final class HostRuntimePermissions {
                 return true;
             default:
                 return false;
+        }
+    }
+
+    /**
+     * Newer cloned apps can check granular media permissions that the host
+     * cannot request because Clony intentionally targets API 28. On Android
+     * 13+, map those checks to the legacy permission that Clony requests from
+     * the user. This keeps the result tied to the user's real host grant.
+     */
+    public static String getHostPermission(String permission) {
+        if (permission == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return permission;
+        }
+        if (BlackBoxCore.getContext().getApplicationInfo().targetSdkVersion
+                >= Build.VERSION_CODES.TIRAMISU) {
+            return permission;
+        }
+        switch (permission) {
+            case "android.permission.READ_MEDIA_IMAGES":
+            case "android.permission.READ_MEDIA_VIDEO":
+            case "android.permission.READ_MEDIA_VISUAL_USER_SELECTED":
+                return "android.permission.READ_EXTERNAL_STORAGE";
+            default:
+                return permission;
         }
     }
 

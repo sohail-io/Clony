@@ -609,6 +609,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             String permission = (String) args[0];
             String packageName = (String) args[1];
             if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)) {
+                args[0] = HostRuntimePermissions.getHostPermission(permission);
                 HostRuntimePermissions.rewriteCurrentClonePackage(args);
                 return method.invoke(who, args);
             }
@@ -643,6 +644,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             String permission = (String) args[0];
             String packageName = (String) args[1];
             if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)) {
+                args[0] = HostRuntimePermissions.getHostPermission(permission);
                 HostRuntimePermissions.rewriteCurrentClonePackage(args);
                 return method.invoke(who, args);
             }
@@ -677,6 +679,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
             String permission = (String) args[0];
             String packageName = (String) args[1];
             if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)) {
+                args[0] = HostRuntimePermissions.getHostPermission(permission);
                 HostRuntimePermissions.rewriteCurrentClonePackage(args);
                 return method.invoke(who, args);
             }
@@ -710,13 +713,12 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String[] permissions = (String[]) args[0];
             String packageName = (String) args[1];
-            
-            
-            
             if (permissions != null) {
                 Slog.d(TAG, "RequestPermissions: Allowing permission request flow for: " + java.util.Arrays.toString(permissions));
             }
-            
+            if ("com.instagram.android".equals(BActivityThread.getAppPackageName())) {
+                HostRuntimePermissions.rewriteCurrentClonePackage(args);
+            }
             return method.invoke(who, args);
         }
     }
