@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.fake.service;
 
+import android.content.pm.PackageManager;
+
 import black.android.os.BRServiceManager;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
@@ -94,6 +96,10 @@ public class IPermissionManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if ("checkPermission".equals(methodName)
+                    && HostRuntimePermissions.hasUnrequestedSmsPermission(args)) {
+                return PackageManager.PERMISSION_DENIED;
+            }
             HostRuntimePermissions.rewriteCurrentClonePackage(args);
             return method.invoke(who, args);
         }

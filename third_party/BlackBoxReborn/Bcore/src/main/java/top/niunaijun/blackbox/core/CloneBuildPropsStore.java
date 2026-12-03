@@ -26,7 +26,8 @@ public final class CloneBuildPropsStore {
             "time",
             "osVersion",
             "release",
-            "sdkInt"
+            "sdkInt",
+            "hardware"
     };
 
     private CloneBuildPropsStore() {

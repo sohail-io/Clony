@@ -227,7 +227,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 if (packageInfo.requestedPermissions != null && packageInfo.requestedPermissionsFlags != null) {
                     for (int i = 0; i < packageInfo.requestedPermissions.length; i++) {
                         String perm = packageInfo.requestedPermissions[i];
-                        if (HostRuntimePermissions.isCaptureOrMediaPermission(perm)) {
+                        if (HostRuntimePermissions.isHostRuntimePermission(perm)) {
                             if (BlackBoxCore.getContext().checkSelfPermission(perm)
                                     == PackageManager.PERMISSION_GRANTED) {
                                 packageInfo.requestedPermissionsFlags[i] |= PackageInfo.REQUESTED_PERMISSION_GRANTED;
@@ -619,11 +619,15 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String permission = (String) args[0];
             String packageName = (String) args[1];
+            if (HostRuntimePermissions.isSmsPermission(permission)
+                    && !HostRuntimePermissions.isSmsPermissionRequestedByCurrentClone(permission)) {
+                return PackageManager.PERMISSION_DENIED;
+            }
             if (shouldGrantMockLocationPermission(permission, packageName)) {
                 Slog.i(TAG, "Granting virtual location permission for configured mock to " + packageName);
                 return PackageManager.PERMISSION_GRANTED;
             }
-            if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)) {
+            if (HostRuntimePermissions.isHostRuntimePermission(permission)) {
                 HostRuntimePermissions.rewriteCurrentClonePackage(args);
                 return method.invoke(who, args);
             }
@@ -657,11 +661,15 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String permission = (String) args[0];
             String packageName = (String) args[1];
+            if (HostRuntimePermissions.isSmsPermission(permission)
+                    && !HostRuntimePermissions.isSmsPermissionRequestedByCurrentClone(permission)) {
+                return PackageManager.PERMISSION_DENIED;
+            }
             if (shouldGrantMockLocationPermission(permission, packageName)) {
                 Slog.i(TAG, "Granting virtual location permission for configured mock to " + packageName);
                 return PackageManager.PERMISSION_GRANTED;
             }
-            if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)) {
+            if (HostRuntimePermissions.isHostRuntimePermission(permission)) {
                 HostRuntimePermissions.rewriteCurrentClonePackage(args);
                 return method.invoke(who, args);
             }
@@ -695,7 +703,11 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String permission = (String) args[0];
             String packageName = (String) args[1];
-            if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)) {
+            if (HostRuntimePermissions.isSmsPermission(permission)
+                    && !HostRuntimePermissions.isSmsPermissionRequestedByCurrentClone(permission)) {
+                return false;
+            }
+            if (HostRuntimePermissions.isHostRuntimePermission(permission)) {
                 HostRuntimePermissions.rewriteCurrentClonePackage(args);
                 return method.invoke(who, args);
             }

@@ -852,7 +852,11 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             }
             MethodParameterUtils.replaceLastUid(args);
             String permission = (String) args[0];
-            if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)) {
+            if (HostRuntimePermissions.isSmsPermission(permission)
+                    && !HostRuntimePermissions.isSmsPermissionRequestedByCurrentClone(permission)) {
+                return PackageManager.PERMISSION_DENIED;
+            }
+            if (HostRuntimePermissions.isHostRuntimePermission(permission)) {
                 if (args.length > 2 && args[1] instanceof Integer
                         && ((Integer) args[1]) == android.os.Process.myPid()) {
                     args[2] = BlackBoxCore.getHostUid();
@@ -878,11 +882,6 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                         + " package=" + config.packageName + " userId=" + config.userId);
                 return PackageManager.PERMISSION_GRANTED;
             }
-            if (Manifest.permission.SEND_SMS.equals(permission)) {
-                return PackageManager.PERMISSION_GRANTED;
-            }
-            
-            
             if (isAudioPermission(permission)) {
                 Slog.d(TAG, "ActivityManager checkPermission: Granting audio permission: " + permission);
                 return PackageManager.PERMISSION_GRANTED;
@@ -906,16 +905,20 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 return checkInternetPermission(who, method, args);
             }
             String permission = (String) args[0];
+            if (HostRuntimePermissions.isSmsPermission(permission)
+                    && !HostRuntimePermissions.isSmsPermissionRequestedByCurrentClone(permission)) {
+                return PackageManager.PERMISSION_DENIED;
+            }
             int uidIndex = args.length > 2 && args[2] instanceof Integer ? 2 : -1;
             if (uidIndex >= 0 && args[uidIndex].equals(BlackBoxCore.getBUid())) {
                 args[uidIndex] = BlackBoxCore.getHostUid();
             }
-            if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)
+            if (HostRuntimePermissions.isHostRuntimePermission(permission)
                     && args.length > 2 && args[1] instanceof Integer
                     && ((Integer) args[1]) == android.os.Process.myPid()) {
                 args[2] = BlackBoxCore.getHostUid();
             }
-            if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)) {
+            if (HostRuntimePermissions.isHostRuntimePermission(permission)) {
                 return method.invoke(who, args);
             }
             int checkedUid = uidIndex < 0 ? -1 : MethodParameterUtils.toInt(args[uidIndex]);

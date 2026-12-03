@@ -47,7 +47,7 @@ Automation can also launch Clony's exported bridge activity directly. Pass
 the legacy numeric virtual user ID or a readable copy label such as `TikTok 1`:
 
 ```sh
-adb shell am start -n com.clony/.AutomationLaunchActivity \
+adb shell am start -n com.tikviral/com.clony.AutomationLaunchActivity \
   --es package_name com.zhiliaoapp.musically \
   --es clone_user_id "TikTok 1"
 ```
@@ -56,7 +56,7 @@ For compatibility, GenFarm configurations that still send an integer continue
 to select that exact virtual user:
 
 ```sh
-adb shell am start -n com.clony/.AutomationLaunchActivity \
+adb shell am start -n com.tikviral/com.clony.AutomationLaunchActivity \
   --es package_name com.zhiliaoapp.musically \
   --ei clone_user_id 1
 ```

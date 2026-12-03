@@ -52,7 +52,8 @@ internal data class CloneBuildProps(
     val time: String = "",
     val osVersion: String = "",
     val release: String = "",
-    val sdkInt: String = ""
+    val sdkInt: String = "",
+    val hardware: String = ""
 ) {
     val overrideCount: Int
         get() = toValues().count(String::isNotBlank)
@@ -73,7 +74,8 @@ internal data class CloneBuildProps(
         time,
         osVersion,
         release,
-        sdkInt
+        sdkInt,
+        hardware
     )
 
     fun normalized(): CloneBuildProps = copy(
@@ -92,7 +94,8 @@ internal data class CloneBuildProps(
         time = time.trim(),
         osVersion = osVersion.trim(),
         release = release.trim(),
-        sdkInt = sdkInt.trim()
+        sdkInt = sdkInt.trim(),
+        hardware = hardware.trim()
     )
 
     fun withDefaults(defaults: CloneBuildProps): CloneBuildProps = copy(
@@ -111,12 +114,13 @@ internal data class CloneBuildProps(
         time = time.ifBlank { defaults.time },
         osVersion = osVersion.ifBlank { defaults.osVersion },
         release = release.ifBlank { defaults.release },
-        sdkInt = sdkInt.ifBlank { defaults.sdkInt }
+        sdkInt = sdkInt.ifBlank { defaults.sdkInt },
+        hardware = hardware.ifBlank { defaults.hardware }
     )
 
     companion object {
         fun fromValues(values: Array<String?>?): CloneBuildProps {
-            if (values == null || values.size !in 14..16) return CloneBuildProps()
+            if (values == null || values.size !in 14..17) return CloneBuildProps()
             return CloneBuildProps(
                 deviceName = values[0].orEmpty(),
                 manufacturer = values[1].orEmpty(),
@@ -133,7 +137,8 @@ internal data class CloneBuildProps(
                 time = values[12].orEmpty(),
                 osVersion = values[13].orEmpty(),
                 release = values.getOrNull(14).orEmpty(),
-                sdkInt = values.getOrNull(15).orEmpty()
+                sdkInt = values.getOrNull(15).orEmpty(),
+                hardware = values.getOrNull(16).orEmpty()
             )
         }
 
@@ -156,7 +161,8 @@ internal data class CloneBuildProps(
                 time = Build.TIME.toString(),
                 osVersion = System.getProperty("os.version").orEmpty(),
                 release = Build.VERSION.RELEASE.orEmpty(),
-                sdkInt = Build.VERSION.SDK_INT.toString()
+                sdkInt = Build.VERSION.SDK_INT.toString(),
+                hardware = Build.HARDWARE
             )
         }
     }
@@ -193,6 +199,7 @@ internal fun CloneBuildPropsDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text("Build props you set override TikViral's virtual values for $appLabel. Gray values are examples. Blank fields keep TikViral's default.")
+                Text("Model applies to Build.MODEL and all product-partition model properties. Hardware applies to Build.HARDWARE and ro.hardware.")
                 val configuredSdk = props.sdkInt.toIntOrNull()
                 val deviceSdk = defaults.sdkInt.toIntOrNull()
                 if (configuredSdk != null && deviceSdk != null && configuredSdk != deviceSdk) {
@@ -231,6 +238,9 @@ internal fun CloneBuildPropsDialog(
                 }
                 BuildPropField("Device", props.device, defaults.device) {
                     props = props.copy(device = it)
+                }
+                BuildPropField("Hardware", props.hardware, defaults.hardware) {
+                    props = props.copy(hardware = it)
                 }
                 BuildPropField("Board", props.board, defaults.board) {
                     props = props.copy(board = it)
@@ -317,7 +327,7 @@ private fun CloneBuildProfilePicker(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Only profiles matching this phone's Android version are shown. You can edit the values before saving.")
                 Text(
-                    "${profiles.size} profiles for API ${targetSdkInt ?: "unknown"}. Radio, Bootloader, Host, and OS version use this device's reported values when a profile doesn't have verified values. Most build IDs are test fixtures; the Nubia Z17 stock profile includes best-fit system-field estimates.",
+                    "${profiles.size} profiles for API ${targetSdkInt ?: "unknown"}. Hardware, Radio, Bootloader, Host, and OS version use this device's reported values when a profile doesn't have verified values. Most build IDs are test fixtures; the Nubia Z17 stock profile includes best-fit system-field estimates.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

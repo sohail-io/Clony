@@ -224,6 +224,33 @@ static bool copy_custom_build_prop(const char *name, char *value) {
     return true;
 }
 
+static const char *product_model_properties[] = {
+        "ro.product.model",
+        "ro.product.system.model",
+        "ro.product.vendor.model",
+        "ro.product.odm.model",
+        "ro.product.product.model",
+        "ro.product.system_ext.model",
+        "ro.product.bootimage.model",
+        nullptr
+};
+
+static bool is_product_model_property(const char *name) {
+    if (name == nullptr) return false;
+    for (int index = 0; product_model_properties[index] != nullptr; index++) {
+        if (strcmp(name, product_model_properties[index]) == 0) return true;
+    }
+    return false;
+}
+
+static void add_product_model_properties(
+        std::unordered_map<std::string, std::string> *properties, const std::string &model) {
+    if (properties == nullptr || model.empty()) return;
+    for (int index = 0; product_model_properties[index] != nullptr; index++) {
+        (*properties)[product_model_properties[index]] = model;
+    }
+}
+
 static const char *system_property_for_build_prop(const char *name) {
     if (strcmp(name, "deviceName") == 0) return "ro.product.marketname";
     if (strcmp(name, "manufacturer") == 0) return "ro.product.manufacturer";
@@ -231,6 +258,7 @@ static const char *system_property_for_build_prop(const char *name) {
     if (strcmp(name, "model") == 0) return "ro.product.model";
     if (strcmp(name, "product") == 0) return "ro.product.name";
     if (strcmp(name, "device") == 0) return "ro.product.device";
+    if (strcmp(name, "hardware") == 0) return "ro.hardware";
     if (strcmp(name, "board") == 0) return "ro.product.board";
     if (strcmp(name, "radio") == 0) return "gsm.version.baseband";
     if (strcmp(name, "bootloader") == 0) return "ro.bootloader";
@@ -249,6 +277,7 @@ static const char *build_field_for_build_prop(const char *name) {
     if (strcmp(name, "model") == 0 || strcmp(name, "deviceName") == 0) return "MODEL";
     if (strcmp(name, "product") == 0) return "PRODUCT";
     if (strcmp(name, "device") == 0) return "DEVICE";
+    if (strcmp(name, "hardware") == 0) return "HARDWARE";
     if (strcmp(name, "board") == 0) return "BOARD";
     if (strcmp(name, "bootloader") == 0) return "BOOTLOADER";
     if (strcmp(name, "fingerprint") == 0) return "FINGERPRINT";
@@ -432,7 +461,7 @@ int my_system_property_get(const char *name, char *value) {
         LOGD("[spoof] %s overridden", name);
         return static_cast<int>(length);
     }
-    if (strcmp(name, "ro.product.model") == 0) {
+    if (is_product_model_property(name)) {
         size_t length = copy_device_model(value);
         LOGD("[spoof] %s overridden", name);
         return static_cast<int>(length);
@@ -474,7 +503,7 @@ int my_system_property_read(const prop_info *info, char *name, char *value) {
         length = static_cast<int>(copy_build_fingerprint(value));
         LOGD("[spoof] %s overridden", name);
     } else if (length >= 0 && name != nullptr && value != nullptr
-            && strcmp(name, "ro.product.model") == 0) {
+            && is_product_model_property(name)) {
         length = static_cast<int>(copy_device_model(value));
         LOGD("[spoof] %s overridden", name);
     }
@@ -514,7 +543,7 @@ static void property_read_callback_thunk(
         context->callback(context->cookie, name, fingerprint, serial);
         return;
     }
-    if (name != nullptr && strcmp(name, "ro.product.model") == 0) {
+    if (is_product_model_property(name)) {
         char model[PROP_VALUE_MAX];
         copy_device_model(model);
         context->callback(context->cookie, name, model, serial);
@@ -740,6 +769,12 @@ Java_top_niunaijun_blackbox_core_NativeCore_setBuildPropsNative(
         } else {
             nextProperties[propertyName] = entry.second;
         }
+    }
+
+    if (model != requestedValues.end()) {
+        add_product_model_properties(&nextProperties, model->second);
+    } else if (deviceName != requestedValues.end()) {
+        add_product_model_properties(&nextProperties, deviceName->second);
     }
 
     jclass buildClass = env->FindClass("android/os/Build");

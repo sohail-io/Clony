@@ -1,5 +1,7 @@
 package top.niunaijun.blackbox.utils;
 
+import android.content.pm.PackageInfo;
+
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 
@@ -23,6 +25,40 @@ public final class HostRuntimePermissions {
             default:
                 return false;
         }
+    }
+
+    public static boolean isSmsPermission(String permission) {
+        return "android.permission.READ_SMS".equals(permission)
+                || "android.permission.RECEIVE_SMS".equals(permission)
+                || "android.permission.SEND_SMS".equals(permission);
+    }
+
+    public static boolean isHostRuntimePermission(String permission) {
+        return isCaptureOrMediaPermission(permission) || isSmsPermission(permission);
+    }
+
+    /** SMS access is exposed only when the running guest declared that permission. */
+    public static boolean isSmsPermissionRequestedByCurrentClone(String permission) {
+        if (!isSmsPermission(permission)) return true;
+        String packageName = BActivityThread.getAppPackageName();
+        if (packageName == null) return false;
+        PackageInfo packageInfo = BActivityThread.getBoundPackageInfo(packageName);
+        if (packageInfo == null || packageInfo.requestedPermissions == null) return false;
+        for (String requestedPermission : packageInfo.requestedPermissions) {
+            if (permission.equals(requestedPermission)) return true;
+        }
+        return false;
+    }
+
+    public static boolean hasUnrequestedSmsPermission(Object[] args) {
+        if (args == null) return false;
+        for (Object arg : args) {
+            if (arg instanceof String && isSmsPermission((String) arg)
+                    && !isSmsPermissionRequestedByCurrentClone((String) arg)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean rewriteCurrentClonePackage(Object[] args) {

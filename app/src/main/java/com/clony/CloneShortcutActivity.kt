@@ -25,12 +25,15 @@ import top.niunaijun.blackbox.core.CloneNetworkIdentityStore
 
 private const val SHORTCUT_TRACE_TAG = "ClonyTrace"
 private const val REQUEST_CODE_CAMERA_PERMISSION = 1003
+private const val REQUEST_CODE_SMS_PERMISSION = 1004
 
 class CloneShortcutActivity : ComponentActivity() {
     private var launchStartedAtMs = 0L
     private var removeShortcutTaskOnFinish = false
     private var isPinnedShortcutLaunch = false
     private var cloneRequestsCamera = false
+    private var cloneSmsPermissions = emptyArray<String>()
+    private var googleServicesPreflightDone = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         isPinnedShortcutLaunch = intent.flags and Intent.FLAG_ACTIVITY_MULTIPLE_TASK != 0
@@ -59,12 +62,68 @@ class CloneShortcutActivity : ComponentActivity() {
                     return@launch
                 }
 
+                // TikTok asks Google Play services to read the verification SMS. Make
+                // sure that virtual GMS is installed before collecting its declared
+                // permissions, then request the host permissions with this visible
+                // activity instead of leaving GMS to show its Settings-only warning.
+                val tikTokSmsFlow = packageName == "com.zhiliaoapp.musically" ||
+                    packageName == "com.ss.android.ugc.trill"
+                if (tikTokSmsFlow) {
+                    val googleServices = withContext(Dispatchers.IO) {
+                        runCatching { BlackBoxCore.get().installGoogleSignInServices(userId) }
+                            .getOrNull()
+                    }
+                    googleServicesPreflightDone = googleServices?.success == true
+                    if (googleServices != null) {
+                        traceShortcut(
+                            "google_services_permission_preflight success=${googleServices.success} " +
+                                "message=${googleServices.msg}",
+                            packageName,
+                            userId
+                        )
+                        if (!googleServices.success) {
+                            Log.w(
+                                SHORTCUT_TRACE_TAG,
+                                "Google services permission preflight unavailable package=$packageName " +
+                                    "userId=$userId reason=${googleServices.msg}"
+                            )
+                        }
+                    } else {
+                        Log.w(
+                            SHORTCUT_TRACE_TAG,
+                            "Google services permission preflight failed package=$packageName userId=$userId"
+                        )
+                    }
+                }
+
                 val requestedPermissions = withContext(Dispatchers.IO) {
-                    BlackBoxCore.getBPackageManager()
+                    val packageManager = BlackBoxCore.getBPackageManager()
+                    val clonePermissions: List<String> = packageManager
                         .getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId)
-                        ?.requestedPermissions.orEmpty()
+                        ?.requestedPermissions?.toList().orEmpty()
+                    val googleSmsPermissions: List<String> = if (tikTokSmsFlow) {
+                        packageManager
+                            .getPackageInfo(
+                                "com.google.android.gms",
+                                PackageManager.GET_PERMISSIONS,
+                                userId
+                            )
+                            ?.requestedPermissions?.toList().orEmpty()
+                            .filter { permission ->
+                                permission == Manifest.permission.READ_SMS ||
+                                    permission == Manifest.permission.RECEIVE_SMS
+                            }
+                    } else {
+                        emptyList()
+                    }
+                    clonePermissions + googleSmsPermissions
                 }
                 cloneRequestsCamera = requestedPermissions.contains(Manifest.permission.CAMERA)
+                cloneSmsPermissions = requestedPermissions.filter { permission ->
+                    permission == Manifest.permission.READ_SMS ||
+                        permission == Manifest.permission.RECEIVE_SMS ||
+                        permission == Manifest.permission.SEND_SMS
+                }.toTypedArray()
                 val requestsMedia = requestedPermissions.any { permission ->
                     permission == Manifest.permission.READ_EXTERNAL_STORAGE ||
                         permission == Manifest.permission.READ_MEDIA_IMAGES ||
@@ -78,7 +137,7 @@ class CloneShortcutActivity : ComponentActivity() {
                     return@launch
                 }
 
-                requestCameraPermissionOrLaunch(packageName, userId)
+                requestSmsPermissionOrCamera(packageName, userId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -115,6 +174,22 @@ class CloneShortcutActivity : ComponentActivity() {
             return
         }
 
+        if (requestCode == REQUEST_CODE_SMS_PERMISSION) {
+            val denied = cloneSmsPermissions.any { permission ->
+                ContextCompat.checkSelfPermission(this, permission) != PackageManager.PERMISSION_GRANTED
+            }
+            traceShortcut("sms_permission_result granted=" + !denied, packageName, userId)
+            if (denied) {
+                toast("SMS access is off; SMS features may not work in this copy.")
+            }
+            if (!packageName.isNullOrBlank() && userId >= 1) {
+                requestCameraPermissionOrLaunch(packageName, userId)
+            } else {
+                finishShortcutActivity()
+            }
+            return
+        }
+
         if (requestCode != BlackBoxCore.getStoragePermissionRequestCode()) return
         val granted = BlackBoxCore.get().hasStoragePermission()
         traceShortcut("storage_permission_result granted=" + granted, packageName, userId)
@@ -122,10 +197,26 @@ class CloneShortcutActivity : ComponentActivity() {
             toast("Media access is off; uploads may not show your photos or videos.")
         }
         if (!packageName.isNullOrBlank() && userId >= 1) {
-            requestCameraPermissionOrLaunch(packageName, userId)
+            requestSmsPermissionOrCamera(packageName, userId)
         } else {
             finishShortcutActivity()
         }
+    }
+
+    private fun requestSmsPermissionOrCamera(packageName: String, userId: Int) {
+        val missingSmsPermissions = cloneSmsPermissions.filter { permission ->
+            ContextCompat.checkSelfPermission(this, permission) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missingSmsPermissions.isNotEmpty()) {
+            traceShortcut("sms_permission_request", packageName, userId)
+            ActivityCompat.requestPermissions(
+                this,
+                missingSmsPermissions.toTypedArray(),
+                REQUEST_CODE_SMS_PERMISSION
+            )
+            return
+        }
+        requestCameraPermissionOrLaunch(packageName, userId)
     }
 
     private fun requestCameraPermissionOrLaunch(packageName: String, userId: Int) {
@@ -183,20 +274,22 @@ class CloneShortcutActivity : ComponentActivity() {
                     return@launch
                 }
 
-                val googleServices = withContext(Dispatchers.IO) {
-                    BlackBoxCore.get().installGoogleSignInServices(userId)
-                }
-                traceShortcut(
-                    "google_services_preflight success=${googleServices.success} message=${googleServices.msg}",
-                    packageName,
-                    userId
-                )
-                if (!googleServices.success) {
-                    Log.w(
-                        SHORTCUT_TRACE_TAG,
-                        "Google sign-in runtime unavailable for clone; continuing app launch package=" +
-                            packageName + " userId=" + userId + " reason=" + googleServices.msg
+                if (!googleServicesPreflightDone) {
+                    val googleServices = withContext(Dispatchers.IO) {
+                        BlackBoxCore.get().installGoogleSignInServices(userId)
+                    }
+                    traceShortcut(
+                        "google_services_preflight success=${googleServices.success} message=${googleServices.msg}",
+                        packageName,
+                        userId
                     )
+                    if (!googleServices.success) {
+                        Log.w(
+                            SHORTCUT_TRACE_TAG,
+                            "Google sign-in runtime unavailable for clone; continuing app launch package=" +
+                                packageName + " userId=" + userId + " reason=" + googleServices.msg
+                        )
+                    }
                 }
 
                 // Keep this bridge visually quiet so the clone's own launcher

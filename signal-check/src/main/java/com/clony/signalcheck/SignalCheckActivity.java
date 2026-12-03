@@ -18,17 +18,29 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import com.clony.signalcheck.fixture.BatteryFixture;
 import com.clony.signalcheck.fixture.BatterySimulationSession;
+import java.lang.reflect.Method;
 import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Supplier;
 
 public class SignalCheckActivity extends Activity implements LocationListener {
     // Android's legacy radio technology value for LTE carrier aggregation.
     private static final int NETWORK_TYPE_LTE_CA_VALUE = 19;
+    private static final String[] DEVICE_MODEL_PROPERTIES = {
+            "ro.product.model",
+            "ro.product.system.model",
+            "ro.product.vendor.model",
+            "ro.product.odm.model",
+            "ro.product.product.model",
+            "ro.product.system_ext.model",
+            "ro.product.bootimage.model"
+    };
     private TextView telephony;
     private TextView timeZone;
     private TextView gps;
@@ -51,6 +63,13 @@ public class SignalCheckActivity extends Activity implements LocationListener {
         body.setOrientation(LinearLayout.VERTICAL);
         int pad = Math.round(16 * getResources().getDisplayMetrics().density);
         body.setPadding(pad, pad, pad, pad);
+        body.addView(sectionTitle("Device model and identifiers"));
+        TextView deviceModel = new TextView(this);
+        deviceModel.setTextSize(18);
+        deviceModel.setText(readDeviceModelReport());
+        deviceModel.setTextIsSelectable(true);
+        body.addView(deviceModel);
+        deviceModel.setPadding(0, 0, 0, pad / 2);
         body.addView(sectionTitle("SIM and mobile network"));
         telephony = new TextView(this);
         telephony.setTextSize(18);
@@ -127,6 +146,57 @@ public class SignalCheckActivity extends Activity implements LocationListener {
         int spacing = Math.round(16 * getResources().getDisplayMetrics().density);
         title.setPadding(0, spacing, 0, spacing / 3);
         return title;
+    }
+
+    private String readDeviceModelReport() {
+        Map<String, String> properties = readSystemProperties();
+        String primaryModel = firstAvailable(
+                properties.get("ro.product.model"), Build.MODEL,
+                properties.get("ro.product.system.model"), properties.get("ro.product.vendor.model"),
+                properties.get("ro.product.odm.model"), properties.get("ro.product.product.model"),
+                properties.get("ro.product.system_ext.model"), properties.get("ro.product.bootimage.model"));
+        StringBuilder report = new StringBuilder("Detected model: ").append(primaryModel);
+        appendDeviceSource(report, "Build.MODEL", Build.MODEL);
+        appendDeviceSource(report, "ro.product.model", properties.get("ro.product.model"));
+        appendDeviceSource(report, "ro.product.system.model", properties.get("ro.product.system.model"));
+        appendDeviceSource(report, "ro.product.vendor.model", properties.get("ro.product.vendor.model"));
+        appendDeviceSource(report, "ro.product.odm.model", properties.get("ro.product.odm.model"));
+        appendDeviceSource(report, "ro.product.product.model", properties.get("ro.product.product.model"));
+        appendDeviceSource(report, "ro.product.system_ext.model", properties.get("ro.product.system_ext.model"));
+        appendDeviceSource(report, "ro.product.bootimage.model", properties.get("ro.product.bootimage.model"));
+        appendDeviceSource(report, "Build.MANUFACTURER", Build.MANUFACTURER);
+        appendDeviceSource(report, "Build.BRAND", Build.BRAND);
+        appendDeviceSource(report, "Build.DEVICE", Build.DEVICE);
+        appendDeviceSource(report, "Build.PRODUCT", Build.PRODUCT);
+        appendDeviceSource(report, "Build.HARDWARE", Build.HARDWARE);
+        return report.toString();
+    }
+
+    private static Map<String, String> readSystemProperties() {
+        Map<String, String> properties = new HashMap<>();
+        try {
+            Class<?> systemProperties = Class.forName("android.os.SystemProperties");
+            Method get = systemProperties.getDeclaredMethod("get", String.class);
+            get.setAccessible(true);
+            for (String key : DEVICE_MODEL_PROPERTIES) {
+                Object value = get.invoke(null, key);
+                if (value instanceof String) properties.put(key, (String) value);
+            }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            // Leave property values unavailable when Android blocks in-process property reads.
+        }
+        return properties;
+    }
+
+    private static String firstAvailable(String... values) {
+        for (String value : values) {
+            if (value != null && !value.trim().isEmpty()) return value.trim();
+        }
+        return "(unavailable)";
+    }
+
+    private static void appendDeviceSource(StringBuilder report, String source, String value) {
+        report.append('\n').append(source).append(": ").append(firstAvailable(value));
     }
 
     private void requestMissingTelephonyPermissions() {
