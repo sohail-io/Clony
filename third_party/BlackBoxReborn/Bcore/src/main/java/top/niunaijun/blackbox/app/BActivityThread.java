@@ -300,8 +300,17 @@ public class BActivityThread extends IBActivityThread.Stub {
                     && !"com.zhiliaoapp.musically".equals(appConfig.packageName)
                     && !"com.ss.android.ugc.trill".equals(appConfig.packageName)
                     && !"com.android.chrome".equals(appConfig.packageName);
+            boolean isInstagramOnAndroid16 = Build.VERSION.SDK_INT >= 36
+                    && "com.instagram.android".equals(appConfig.packageName);
+            // Android 16's Conscrypt uses RAND_need_entropy during Instagram startup.
+            // The process-wide UDP libc hooks destabilize that initialization, so use
+            // SOCKS TCP (Instagram's TCP fallback) while preserving connect/socket proxying.
+            if (isInstagramOnAndroid16) {
+                relayUdp = false;
+            }
+            boolean remoteDnsEnabled = !isInstagramOnAndroid16;
             if (!NativeCore.configureProxy(nativeProxyType, nativeProxyHost, nativeProxyPort,
-                    nativeProxyUser, nativeProxyPassword, relayUdp)) {
+                    nativeProxyUser, nativeProxyPassword, relayUdp, remoteDnsEnabled)) {
                 android.util.Log.e("ClonyCloneProxy", "event=proxy_configure result=failure"
                         + " package=" + appConfig.packageName + " userId=" + appConfig.userId
                         + " elapsed_ms=" + (SystemClock.elapsedRealtime() - proxyConfigureStarted)

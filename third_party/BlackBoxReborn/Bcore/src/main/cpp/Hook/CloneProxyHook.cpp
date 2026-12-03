@@ -966,7 +966,7 @@ static jboolean proxyConfigureFailure(const char* stage,int error,
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,jint type,jstring host,jint port,jbyteArray user,jbyteArray password,jboolean udpRelayEnabled){
+Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,jint type,jstring host,jint port,jbyteArray user,jbyteArray password,jboolean udpRelayEnabled,jboolean remoteDnsEnabled){
  std::lock_guard<std::mutex> lock(configLock);
  const auto started=std::chrono::steady_clock::now();
  __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
@@ -1035,17 +1035,21 @@ Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,ji
   if(DobbyHook(sendMmsg,(void*)proxySendMmsg,(void**)&realSendMmsg)!=0)return proxyConfigureFailure("hook_sendmmsg",EIO,started);
   if(DobbyHook(recvMmsg,(void*)proxyRecvMmsg,(void**)&realRecvMmsg)!=0)return proxyConfigureFailure("hook_recvmmsg",EIO,started);
  }
- void* androidGetAddrInfoAddress=dlsym(RTLD_DEFAULT,"android_getaddrinfofornet");
- void* getAddrInfoAddress=dlsym(RTLD_DEFAULT,"getaddrinfo");
- if(!androidGetAddrInfoAddress||!getAddrInfoAddress)return proxyConfigureFailure("resolve_dns_symbols",ENOENT,started);
- if(DobbyHook(androidGetAddrInfoAddress,(void*)proxyAndroidGetAddrInfoForNet,(void**)&realAndroidGetAddrInfoForNet)!=0)
-  return proxyConfigureFailure("hook_android_getaddrinfo",EIO,started);
- if(DobbyHook(getAddrInfoAddress,(void*)proxyGetAddrInfo,(void**)&realGetAddrInfo)!=0)
-  return proxyConfigureFailure("hook_getaddrinfo",EIO,started);
+ if(remoteDnsEnabled){
+  void* androidGetAddrInfoAddress=dlsym(RTLD_DEFAULT,"android_getaddrinfofornet");
+  void* getAddrInfoAddress=dlsym(RTLD_DEFAULT,"getaddrinfo");
+  if(!androidGetAddrInfoAddress||!getAddrInfoAddress)return proxyConfigureFailure("resolve_dns_symbols",ENOENT,started);
+  if(DobbyHook(androidGetAddrInfoAddress,(void*)proxyAndroidGetAddrInfoForNet,(void**)&realAndroidGetAddrInfoForNet)!=0)
+   return proxyConfigureFailure("hook_android_getaddrinfo",EIO,started);
+  if(DobbyHook(getAddrInfoAddress,(void*)proxyGetAddrInfo,(void**)&realGetAddrInfo)!=0)
+   return proxyConfigureFailure("hook_getaddrinfo",EIO,started);
+ }
  configured=true;
  __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
-                     "event=proxy_configure result=success stage=complete transport=%s remote_dns=socks5_domain elapsed_ms=%lld endpoint_or_credentials_logged=false",
-                     socksTcpOnly ? "socks5_tcp" : "socks5_tcp_udp", elapsedMilliseconds(started));
+                     "event=proxy_configure result=success stage=complete transport=%s remote_dns=%s elapsed_ms=%lld endpoint_or_credentials_logged=false",
+                     socksTcpOnly ? "socks5_tcp" : "socks5_tcp_udp",
+                     remoteDnsEnabled ? "socks5_domain" : "system_resolver",
+                     elapsedMilliseconds(started));
  return JNI_TRUE;
 }
 
