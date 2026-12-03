@@ -39,6 +39,7 @@ import top.niunaijun.blackbox.fake.delegate.ContentProviderDelegate;
 import top.niunaijun.blackbox.fake.delegate.InnerReceiverDelegate;
 import top.niunaijun.blackbox.fake.delegate.ServiceConnectionDelegate;
 import top.niunaijun.blackbox.fake.frameworks.BActivityManager;
+import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 import top.niunaijun.blackbox.fake.frameworks.BPackageManager;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -858,6 +859,16 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     args[2] = BlackBoxCore.getHostUid();
                 }
                 return method.invoke(who, args);
+            }
+            if ((Manifest.permission.ACCESS_FINE_LOCATION.equals(permission)
+                    || Manifest.permission.ACCESS_COARSE_LOCATION.equals(permission))
+                    && args.length > 1
+                    && MethodParameterUtils.toInt(args[1]) == android.os.Process.myPid()
+                    && BActivityThread.getAppPackageName() != null
+                    && BLocationManager.isFakeLocationEnable()) {
+                Slog.i(TAG, "Granting virtual location permission for configured mock package="
+                        + BActivityThread.getAppPackageName() + " userId=" + BActivityThread.getUserId());
+                return PackageManager.PERMISSION_GRANTED;
             }
             AppConfig config = BActivityThread.getAppConfig();
             int checkedUid = args.length > 2 ? MethodParameterUtils.toInt(args[2]) : -1;

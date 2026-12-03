@@ -29,6 +29,7 @@ internal data class TestCoordinates(val latitude: Double, val longitude: Double)
 
     companion object {
         fun fromSetting(value: String, region: SimRegionLocation?): TestCoordinates? {
+            if (value.equals("off", ignoreCase = true)) return null
             if (value == "region") return region?.let { TestCoordinates(it.latitude, it.longitude) }
             val pair = value.split(',', limit = 2)
             return if (pair.size == 2) parse(pair[0], pair[1]) else null

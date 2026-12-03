@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.niunaijun.blackbox.BlackBoxCore
+import top.niunaijun.blackbox.core.CloneNetworkIdentityStore
 
 private const val SHORTCUT_TRACE_TAG = "ClonyTrace"
 private const val REQUEST_CODE_CAMERA_PERMISSION = 1003
@@ -145,6 +146,25 @@ class CloneShortcutActivity : ComponentActivity() {
     private fun startCloneLaunch(packageName: String, userId: Int) {
         lifecycleScope.launch {
             try {
+                val location = withContext(Dispatchers.IO) {
+                    val identity = CloneNetworkIdentityStore.read(this@CloneShortcutActivity, packageName, userId)
+                    val previous = CloneSpoofLocationStore.read(this@CloneShortcutActivity, packageName, userId)
+                    val resolved = CloneSpoofLocationStore.resolveForIdentity(identity, previous)
+                    if (!CloneSpoofLocationStore.write(
+                            this@CloneShortcutActivity, packageName, userId, resolved
+                        )
+                    ) {
+                        error("Couldn't prepare this copy's mock location.")
+                    }
+                    CloneSpoofLocationStore.apply(packageName, userId, resolved)
+                    resolved
+                }
+                traceShortcut(
+                    "location_mock_ready enabled=${location.enabled} coordinates_available=${location.hasValidCoordinates}",
+                    packageName,
+                    userId
+                )
+
                 // Existing clones should resume immediately. Starting the app's
                 // launch activity first would briefly flash its splash before
                 // the existing task comes forward.
@@ -290,6 +310,13 @@ internal object CloneShortcutMigration {
         }.getOrDefault(emptyList())
 
         val updates = pinnedShortcuts.mapNotNull { shortcut ->
+            // A deleted clone's pinned shortcut remains in Android's pinned list, but is
+            // disabled so the launcher can show the user that it was removed. Do not
+            // migrate it: the copy-number assignment was intentionally deleted along with
+            // the clone, and assigning one here would resurrect the old clone's identity.
+            if (!shortcut.isEnabled) {
+                return@mapNotNull null
+            }
             val oldIntent = shortcut.intent ?: return@mapNotNull null
             if (oldIntent.action != ACTION_OPEN_CLONE) {
                 return@mapNotNull null
@@ -298,6 +325,10 @@ internal object CloneShortcutMigration {
                 ?.takeIf(String::isNotBlank) ?: return@mapNotNull null
             val userId = oldIntent.getIntExtra(EXTRA_CLONE_USER_ID, -1)
             if (userId < 1) return@mapNotNull null
+            val cloneStillInstalled = runCatching {
+                BlackBoxCore.get().isInstalled(packageName, userId)
+            }.getOrDefault(false)
+            if (!cloneStillInstalled) return@mapNotNull null
 
             val newIntent = Intent(context, CloneShortcutActivity::class.java).apply {
                 action = ACTION_OPEN_CLONE
@@ -320,11 +351,10 @@ internal object CloneShortcutMigration {
                 ?: shortcut.shortLabel?.toString()?.takeIf(String::isNotBlank)
                 ?: packageName
             // When the source app label can't be read, the shortcut label is the only
-            // available name. It already includes this copy number, so remove repeated
-            // trailing copies before rebuilding the migrated label. This also repairs labels
-            // written by earlier migrations, such as "TikTok 1 1".
+            // available name. It may already contain one or more copy-number suffixes
+            // (for example, "TikTok 1 2"), so strip them before adding the current number.
             val fallbackLabel = previousLabel
-                .replace(Regex("(?:\\s+$copyNumber)+${'$'}"), "")
+                .replace(Regex("(?:\\s+\\d+)+$"), "")
                 .takeIf(String::isNotBlank)
                 ?: previousLabel
             val shortcutLabel = sourceLabel ?: fallbackLabel

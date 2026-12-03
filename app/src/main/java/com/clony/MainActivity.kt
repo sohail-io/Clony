@@ -982,9 +982,21 @@ class MainActivity : ComponentActivity() {
                                 this@MainActivity, tile.packageName, settings.toStoreOptions()
                             )
                         } else {
-                            CloneNetworkIdentityStore.write(
-                                this@MainActivity, tile.packageName, userId, settings.toStoreOptions()
+                            val options = networkIdentityOptionsForClone(tile.packageName, userId, settings)
+                            val networkSaved = CloneNetworkIdentityStore.write(
+                                this@MainActivity, tile.packageName, userId, options
                             )
+                            if (!networkSaved) return@withContext false
+                            val location = CloneSpoofLocationStore.resolveForIdentity(
+                                options,
+                                CloneSpoofLocationStore.read(this@MainActivity, tile.packageName, userId)
+                            )
+                            if (!CloneSpoofLocationStore.write(
+                                    this@MainActivity, tile.packageName, userId, location
+                                )
+                            ) return@withContext false
+                            CloneSpoofLocationStore.apply(tile.packageName, userId, location)
+                            true
                         }
                     }
                     if (!saved) error("Couldn't save the network identity settings.")
@@ -1010,6 +1022,30 @@ class MainActivity : ComponentActivity() {
                 ).show()
             }
         }
+    }
+
+    /** Materialize a copy-specific line number before its SIM profile is installed. */
+    private fun networkIdentityOptionsForClone(
+        packageName: String,
+        userId: Int,
+        settings: CloneNetworkIdentitySettings
+    ): CloneNetworkIdentityStore.Options {
+        val base = settings.toStoreOptions()
+        if (!base.simulateSimProfile) return base
+        if (!base.simCountryIso.matches(Regex("(?i)[a-z]{2}"))) {
+            error("Choose a supported SIM country before creating this copy.")
+        }
+        val hasCarrier = base.simCarrierName.isNotBlank()
+        val hasOperatorCode = base.simOperatorCode.matches(Regex("[0-9]{5,6}"))
+        if (!hasCarrier && base.simOperatorCode.isBlank()) return base
+        if (!hasCarrier || !hasOperatorCode || !base.simCountryIso.matches(Regex("(?i)[a-z]{2}"))) {
+            error("The saved SIM carrier profile is incomplete. Choose a bundled country and carrier again.")
+        }
+        val phoneNumber = VirtualDeviceIdentity.getProfilePhoneNumber(
+            this, packageName, userId, base.simCountryIso
+        )?.takeIf { it.matches(Regex("\\+[1-9][0-9]{7,14}")) }
+            ?: error("Couldn't prepare a synthetic phone number for ${simCountryName(base.simCountryIso)}.")
+        return settings.toStoreOptions(phoneNumber)
     }
 
     private fun saveHardwareIdentitySettings(
@@ -1124,7 +1160,7 @@ class MainActivity : ComponentActivity() {
                     val previousLocation = CloneSpoofLocationStore.read(
                         this@MainActivity, tile.packageName, userId
                     )
-                    val defaultLocation = CloneSpoofLocationSettings()
+                    var resolvedLocation = CloneSpoofLocationSettings()
                     try {
                         CloneProxyStore.save(this@MainActivity, tile.packageName, userId, selectedConfig)
                         if (!CloneNetworkIdentityStore.updateProxyRegion(
@@ -1133,11 +1169,15 @@ class MainActivity : ComponentActivity() {
                         ) {
                             error("Couldn't clear the previous proxy region setting.")
                         }
+                        val updatedNetwork = CloneNetworkIdentityStore.read(
+                            this@MainActivity, tile.packageName, userId
+                        )
+                        resolvedLocation = CloneSpoofLocationStore.resolveForIdentity(updatedNetwork)
                         if (!CloneSpoofLocationStore.write(
-                                this@MainActivity, tile.packageName, userId, defaultLocation
+                                this@MainActivity, tile.packageName, userId, resolvedLocation
                             )
                         ) {
-                            error("Couldn't clear the previous proxy location.")
+                            error("Couldn't update the copy's mock location.")
                         }
                     } catch (error: Throwable) {
                         runCatching {
@@ -1156,7 +1196,7 @@ class MainActivity : ComponentActivity() {
                         }
                         throw error
                     }
-                    applySpoofLocation(tile.packageName, userId, defaultLocation)
+                    applySpoofLocation(tile.packageName, userId, resolvedLocation)
                     BlackBoxCore.get().stopPackage(tile.packageName, userId)
                     selectedConfig to test?.summary
                 }
@@ -1193,19 +1233,8 @@ class MainActivity : ComponentActivity() {
         settings: CloneSpoofLocationSettings
     ) {
         val normalized = settings.normalized()
-        val locationManager = BLocationManager.get()
-        if (normalized.enabled && normalized.hasValidCoordinates) {
-            locationManager.setLocation(
-                userId,
-                packageName,
-                BLocation(normalized.latitude!!, normalized.longitude!!)
-            )
-            locationManager.setPattern(userId, packageName, BLocationManager.OWN_MODE)
-            Log.i(TRACE_TAG, "clone_feed_identity event=location_override package=$packageName userId=$userId enabled=true coordinates_logged=false")
-        } else {
-            locationManager.setPattern(userId, packageName, BLocationManager.CLOSE_MODE)
-            Log.i(TRACE_TAG, "clone_feed_identity event=location_override package=$packageName userId=$userId enabled=false")
-        }
+        CloneSpoofLocationStore.apply(packageName, userId, normalized)
+        Log.i(TRACE_TAG, "clone_feed_identity event=location_override package=$packageName userId=$userId enabled=${normalized.enabled} coordinates_logged=false")
     }
 
     private fun shortcutPreferenceKey(packageName: String, userId: Int) = "$packageName:$userId"
@@ -1252,7 +1281,6 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val (createdUserIds, googleServicesAvailable) = withContext(Dispatchers.IO) {
-                    val defaultLocation = CloneSpoofLocationSettings()
                     val runtime = BlackBoxCore.get()
                     val users = runtime.getUsers().orEmpty()
                     if (!CloneBuildPropsStore.writeTemplate(
@@ -1307,11 +1335,16 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 error("Couldn't save build properties for copy ${index + 1}.")
                             }
+                            val networkOptions = networkIdentityOptionsForClone(
+                                tile.packageName,
+                                user.id,
+                                identitySettings.copy(matchProxyRegion = false, proxyCountryIso = "")
+                            )
                             if (!CloneNetworkIdentityStore.write(
                                     this@MainActivity,
                                     tile.packageName,
                                     user.id,
-                                    identitySettings.copy(matchProxyRegion = false, proxyCountryIso = "").toStoreOptions()
+                                    networkOptions
                                 )
                             ) {
                                 error("Couldn't save network identity settings for copy ${index + 1}.")
@@ -1341,16 +1374,17 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 error("Couldn't save the reCAPTCHA preference for copy ${index + 1}.")
                             }
+                            val cloneLocation = CloneSpoofLocationStore.resolveForIdentity(networkOptions)
                             if (!CloneSpoofLocationStore.write(
                                     this@MainActivity,
                                     tile.packageName,
                                     user.id,
-                                    defaultLocation
+                                    cloneLocation
                                 )
                             ) {
                                 error("Couldn't save the location setting for copy ${index + 1}.")
                             }
-                            applySpoofLocation(tile.packageName, user.id, defaultLocation)
+                            applySpoofLocation(tile.packageName, user.id, cloneLocation)
                             val packageInstallStarted = SystemClock.elapsedRealtime()
                             Log.i(TRACE_TAG, "clone_create stage=package_install_begin package=${tile.packageName} userId=${user.id}")
                             val result = runtime.installInstalledPackageAsUser(tile.packageName, user.id)
@@ -1493,7 +1527,6 @@ class MainActivity : ComponentActivity() {
                     val networkSettings = CloneNetworkIdentitySettings.fromStore(
                         CloneNetworkIdentityStore.readTemplate(this@MainActivity, tile.packageName)
                     ).copy(matchProxyRegion = false, proxyCountryIso = "")
-                    val defaultLocation = CloneSpoofLocationSettings()
                     val runtime = BlackBoxCore.get()
                     if (runtime.getUsers().orEmpty().none { it.id == userId }) {
                         error("Container $userId no longer exists.")
@@ -1511,8 +1544,8 @@ class MainActivity : ComponentActivity() {
                             CloneBuildPropsStore.readTemplate(this@MainActivity, tile.packageName))) {
                         error("Couldn't save build properties for ${tile.label}.")
                     }
-                    if (!CloneNetworkIdentityStore.write(this@MainActivity, tile.packageName, userId,
-                            networkSettings.toStoreOptions())) {
+                    val networkOptions = networkIdentityOptionsForClone(tile.packageName, userId, networkSettings)
+                    if (!CloneNetworkIdentityStore.write(this@MainActivity, tile.packageName, userId, networkOptions)) {
                         error("Couldn't save network settings for ${tile.label}.")
                     }
                     if (!CloneHardwareIdentityStore.write(this@MainActivity, tile.packageName, userId,
@@ -1532,13 +1565,14 @@ class MainActivity : ComponentActivity() {
                     Log.i(TRACE_TAG, "container_add stage=package_install_complete package=${tile.packageName} userId=$userId success=${install.success} elapsed_ms=${SystemClock.elapsedRealtime() - packageInstallStarted}")
                     if (!install.success) error(install.msg?.takeIf(String::isNotBlank)
                         ?: "The runtime couldn't add ${tile.label} to this container.")
+                    val cloneLocation = CloneSpoofLocationStore.resolveForIdentity(networkOptions)
                     if (!CloneSpoofLocationStore.write(
-                            this@MainActivity, tile.packageName, userId, defaultLocation
+                            this@MainActivity, tile.packageName, userId, cloneLocation
                         )) {
                         runtime.uninstallPackageAsUser(tile.packageName, userId)
                         error("Couldn't save the location setting for ${tile.label}.")
                     }
-                    applySpoofLocation(tile.packageName, userId, defaultLocation)
+                    applySpoofLocation(tile.packageName, userId, cloneLocation)
                     if (!ClonePackageNameStore.write(this@MainActivity, tile.packageName, userId,
                             proposedPackageName)) {
                         runtime.uninstallPackageAsUser(tile.packageName, userId)
@@ -2064,7 +2098,15 @@ private fun ClonyHomeRedesigned(
                         item {
                             DetailActionCard(
                                 title = "Identity, privacy & spoofing",
-                                description = "Device, network and radio identity options",
+                                description = when {
+                                    identitySettingsForNewCopies.simulateSimProfile &&
+                                            identitySettingsForNewCopies.simCarrierName.isNotBlank() &&
+                                            identitySettingsForNewCopies.simOperatorCode.matches(Regex("[0-9]{5,6}")) ->
+                                        "New copies will start with ${simCountryName(identitySettingsForNewCopies.simCountryIso)} · ${identitySettingsForNewCopies.simCarrierName} and a unique synthetic phone number."
+                                    identitySettingsForNewCopies.simulateSimProfile ->
+                                        "New copies will use a country-only SIM setting. Choose a bundled carrier to add a synthetic phone number and ready SIM state."
+                                    else -> "Device, network and radio identity options"
+                                },
                                 value = "Open"
                             ) { cloneFeatureScreen = CloneFeatureScreen.IDENTITY_OPERATIONS }
                         }

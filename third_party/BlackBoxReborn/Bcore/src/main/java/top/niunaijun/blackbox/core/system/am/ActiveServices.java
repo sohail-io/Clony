@@ -49,9 +49,11 @@ public class ActiveServices {
 
         ServiceInfo serviceInfo = resolveInfo.serviceInfo;
         ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(serviceInfo.packageName, serviceInfo.processName, userId, -1, Binder.getCallingPid());
+
         if (processRecord == null) {
             throw new RuntimeException("Unable to create " + serviceInfo.name);
         }
+
         RunningServiceRecord runningServiceRecord = getOrCreateRunningServiceRecord(intent);
         runningServiceRecord.mServiceInfo = serviceInfo;
 

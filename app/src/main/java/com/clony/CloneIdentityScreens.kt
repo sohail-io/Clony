@@ -28,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import top.niunaijun.blackbox.core.CloneHardwareIdentityStore
@@ -66,24 +68,26 @@ internal data class CloneNetworkIdentitySettings(
     val simCarrierName: String = "",
     val simCountryIso: String = "",
     val simOperatorCode: String = "",
+    val simIccid: String = "",
     val matchProxyRegion: Boolean = false,
     val proxyCountryIso: String = "",
     val activeGps: String = ""
 ) {
-    fun toStoreOptions() = CloneNetworkIdentityStore.Options(
+    fun toStoreOptions(simPhoneNumber: String = "") = CloneNetworkIdentityStore.Options(
         changeTelephonyIds,
         hideSimOperatorInfo,
         changeWifiMac,
         hideWifiInfo,
         hideDnsServers,
         simulateSimProfile,
-        "",
+        simPhoneNumber,
         simCarrierName,
         simCountryIso,
         simOperatorCode,
         matchProxyRegion,
         proxyCountryIso,
-        activeGps
+        activeGps,
+        simIccid
     )
 
     companion object {
@@ -97,6 +101,7 @@ internal data class CloneNetworkIdentitySettings(
             simCarrierName = options.simCarrierName,
             simCountryIso = options.simCountryIso,
             simOperatorCode = options.simOperatorCode,
+            simIccid = options.simIccid,
             matchProxyRegion = options.matchProxyRegion,
             proxyCountryIso = options.proxyCountryIso,
             activeGps = options.activeGps
@@ -292,6 +297,8 @@ internal fun ConnectionOperatorInfoScreen(
     var showSimProfilePicker by remember { mutableStateOf(false) }
     var showNetworkCodes by remember(selectedCountry?.iso) { mutableStateOf(false) }
     var enableProfileAfterPick by remember { mutableStateOf(false) }
+    var showIccidEditor by remember { mutableStateOf(false) }
+    var iccidDraft by remember(settings.simIccid) { mutableStateOf(settings.simIccid) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -314,6 +321,8 @@ internal fun ConnectionOperatorInfoScreen(
                 title = "SIM and network country",
                 description = if (settings.simulateSimProfile && selectedSimProfile != null) {
                     "This copy reports ${selectedSimProfile.countryName}, ${selectedSimProfile.carrierName}, MCC/MNC ${selectedSimProfile.operatorCode}, a phone number, a ready SIM state, and synthetic SIM identifiers. Its time zone follows the selected SIM country."
+                } else if (settings.simulateSimProfile && selectedCountry != null && selectedCountry.carrier == null) {
+                    "Only ${selectedCountry?.name ?: "the selected country"} is available in the catalog. This copy reports its SIM and network country and matching time zone; no carrier, phone number, or ready-SIM state is bundled."
                 } else if (settings.simulateSimProfile && selectedCountry != null) {
                     "This copy reports ${selectedCountry.name} (${selectedCountry.iso.uppercase(Locale.ROOT)}) as its SIM and network country, and uses a matching time zone."
                 } else if (settings.simulateSimProfile) {
@@ -324,7 +333,8 @@ internal fun ConnectionOperatorInfoScreen(
                     "This copy reports the device's SIM and network country."
                 },
                 status = when {
-                    settings.simulateSimProfile && selectedCountry != null -> "Simulated"
+                    settings.simulateSimProfile && selectedSimProfile != null -> "SIM profile"
+                    settings.simulateSimProfile && selectedCountry != null -> "Country only"
                     settings.simulateSimProfile -> "Choose country"
                     settings.matchProxyRegion -> "Proxy matched"
                     else -> "Device region"
@@ -336,7 +346,9 @@ internal fun ConnectionOperatorInfoScreen(
             IdentityToggleCard(
                 title = "Simulate SIM profile",
                 description = if (settings.simulateSimProfile && selectedSimProfile != null) {
-                    "Report the carrier, country, MCC/MNC, SPN, phone number, and ready SIM state. IMSI, ICCID, and IMEI are synthetic. The time zone follows the SIM country; GPS and proxy routing stay unchanged."
+                    "Report the carrier, country, MCC/MNC, SPN, phone number, and ready SIM state. IMSI and IMEI are synthetic; the SIM serial uses a unique generated value or your custom ICCID. The time zone follows the SIM country; GPS and proxy routing stay unchanged."
+                } else if (settings.simulateSimProfile && selectedCountry != null) {
+                    "No bundled carrier is selected for this country. Only its SIM/network country and time zone will be reported. Choose a bundled carrier to simulate a phone number and ready SIM state."
                 } else {
                     "Choose the SIM and network country. When enabled, the time zone follows that country. Countries with a bundled carrier also provide carrier details."
                 },
@@ -360,6 +372,23 @@ internal fun ConnectionOperatorInfoScreen(
                 value = selectedCountry?.name ?: "Choose",
                 onClick = { showSimProfilePicker = true }
             )
+        }
+        if (settings.simulateSimProfile && selectedSimProfile != null) {
+            item {
+                DetailActionCard(
+                    title = "SIM serial / ICCID",
+                    description = if (settings.simIccid.isBlank()) {
+                        "Use a unique synthetic serial for this copy, or enter a custom 19–20 digit ICCID."
+                    } else {
+                        "This copy reports the configured synthetic SIM serial. Enter 19–20 digits, or switch back to a generated value."
+                    },
+                    value = settings.simIccid.ifBlank { "Generated per copy" },
+                    onClick = {
+                        iccidDraft = settings.simIccid
+                        showIccidEditor = true
+                    }
+                )
+            }
         }
         item {
             DetailActionCard(
@@ -443,11 +472,57 @@ internal fun ConnectionOperatorInfoScreen(
                         simulateSimProfile = settings.simulateSimProfile || enableProfileAfterPick,
                         simCarrierName = country.carrier?.carrierName.orEmpty(),
                         simCountryIso = country.iso,
-                        simOperatorCode = country.carrier?.operatorCode.orEmpty()
+                        simOperatorCode = country.carrier?.operatorCode.orEmpty(),
+                        simIccid = ""
                     )
                 )
                 showSimProfilePicker = false
                 enableProfileAfterPick = false
+            }
+        )
+    }
+
+    if (showIccidEditor) {
+        val normalizedIccid = iccidDraft.filter(Char::isDigit)
+        val validIccid = normalizedIccid.isEmpty() || normalizedIccid.length in 19..20
+        AlertDialog(
+            onDismissRequest = { showIccidEditor = false },
+            title = { Text("SIM serial / ICCID") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Leave this blank to generate a different synthetic ICCID for each copy.")
+                    OutlinedTextField(
+                        value = iccidDraft,
+                        onValueChange = { value ->
+                            iccidDraft = value.filter(Char::isDigit).take(20)
+                        },
+                        label = { Text("Custom ICCID") },
+                        supportingText = {
+                            Text(if (validIccid) "Usually 19–20 digits" else "Enter 19 or 20 digits")
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = {
+                        onSettingsChange(settings.copy(simIccid = ""))
+                        showIccidEditor = false
+                    }) { Text("Generate per copy") }
+                    TextButton(
+                        enabled = validIccid,
+                        onClick = {
+                            onSettingsChange(settings.copy(simIccid = normalizedIccid))
+                            showIccidEditor = false
+                        }
+                    ) { Text("Save") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showIccidEditor = false }) { Text("Cancel") }
             }
         )
     }
