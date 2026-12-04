@@ -3,6 +3,7 @@ package com.clony.signalcheck;
 import android.Manifest;
 import android.app.Activity;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -12,6 +13,9 @@ import android.os.SystemClock;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -59,6 +63,41 @@ public class SignalCheckActivity extends Activity implements LocationListener {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         locationManager = getSystemService(LocationManager.class);
+        getWindow().setStatusBarColor(Color.WHITE);
+        getWindow().setNavigationBarColor(Color.WHITE);
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.WHITE);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            int top;
+            int bottom;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.graphics.Insets bars = insets.getInsets(
+                        WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                top = bars.top;
+                bottom = bars.bottom;
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            view.setPadding(0, top, 0, bottom);
+            return insets;
+        });
+
+        TextView appBarTitle = new TextView(this);
+        appBarTitle.setText("Clony Signal Check");
+        appBarTitle.setTextSize(24);
+        appBarTitle.setTextColor(Color.BLACK);
+        appBarTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        int appBarPadding = Math.round(16 * getResources().getDisplayMetrics().density);
+        appBarTitle.setPadding(appBarPadding, appBarPadding, appBarPadding, appBarPadding);
+        appBarTitle.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(appBarTitle, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         int pad = Math.round(16 * getResources().getDisplayMetrics().density);
@@ -113,7 +152,10 @@ public class SignalCheckActivity extends Activity implements LocationListener {
         body.addView(batteryTest);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(body);
-        setContentView(scroll);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        setContentView(root);
+        root.requestApplyInsets();
         gpsRequested = saved != null && saved.getBoolean("gpsRequested");
     }
 
@@ -465,7 +507,7 @@ public class SignalCheckActivity extends Activity implements LocationListener {
         try {
             simulation.start(getFilesDir(), this::showBatterySample);
         } catch (java.io.IOException error) {
-            batteryTest.setText("Could not read this copy’s battery check settings.");
+            batteryTest.setText("Could not read this copy’s simulation settings.");
         }
         readTelephony();
         readTimeZone();
@@ -484,11 +526,11 @@ public class SignalCheckActivity extends Activity implements LocationListener {
     }
 
     private void showBatterySample(BatteryFixture sample) {
-        batteryTest.setText(sample == null ? "Battery & thermal check: off" :
-                    "Battery: " + sample.percent + "% · " + sample.charging
+        batteryTest.setText(sample == null ? "Battery & thermal simulation: off" :
+                    "Simulated battery: " + sample.percent + "% · " + sample.charging
                     + "\nBattery temperature: " + sample.batteryCelsius + " °C"
                     + "\nCharge counter: " + sample.chargeMicroAh + " µAh"
-                    + "\nThermal sensor: " + sample.sensorCelsius + " °C"
+                    + "\nSimulated thermal sensor: " + sample.sensorCelsius + " °C"
                     + "\nThermal state: " + sample.throttling);
         if (sample != null && android.util.Log.isLoggable("ClonyBatteryTest", android.util.Log.DEBUG)) {
             android.util.Log.d("ClonyBatteryTest", "sample level=" + sample.percent + " temperature=" + sample.batteryCelsius);

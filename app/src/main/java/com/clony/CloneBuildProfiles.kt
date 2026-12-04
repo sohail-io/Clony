@@ -16,7 +16,8 @@ private data class DeviceBuildSpec(
     val device: String,
     val board: String,
     val release: String = "14",
-    val sdkInt: Int = 34
+    val sdkInt: Int = 34,
+    val hardware: String = ""
 )
 
 private fun DeviceBuildSpec.toProfile(index: Int): CloneBuildProfile {
@@ -39,6 +40,7 @@ private fun DeviceBuildSpec.toProfile(index: Int): CloneBuildProfile {
         model = model,
         product = product,
         device = device,
+        hardware = hardware,
         board = board,
         // Profile-specific modem and bootloader identifiers aren't verified.
         // Leave them blank so the editor can fill them from the real device.
@@ -60,7 +62,7 @@ private val testDeviceBuildSpecs = listOf(
     DeviceBuildSpec("Samsung Galaxy S23 Ultra", "samsung", "samsung", "SM-S918B", "dm3qxxx", "dm3q", "kalama", "14", 34),
     DeviceBuildSpec("Samsung Galaxy A55 5G", "samsung", "samsung", "SM-A556B", "a55x", "a55x", "s5e8845", "14", 34),
     DeviceBuildSpec("Google Pixel 9 Pro XL", "Google", "google", "GZC4K", "komodo", "komodo", "zuma", "15", 35),
-    DeviceBuildSpec("Google Pixel 8 Pro", "Google", "google", "GC3VE", "husky", "husky", "gs201", "15", 35),
+    DeviceBuildSpec("Google Pixel 8 Pro", "Google", "google", "GC3VE", "husky", "husky", "gs201", "15", 35, hardware = "husky"),
     DeviceBuildSpec("Google Pixel 7 Pro", "Google", "google", "GE2AE", "cheetah", "cheetah", "gs201", "14", 34),
     DeviceBuildSpec("OnePlus 12", "OnePlus", "OnePlus", "CPH2573", "waffle", "waffle", "pineapple", "15", 35),
     DeviceBuildSpec("OnePlus 11", "OnePlus", "OnePlus", "CPH2449", "salami", "salami", "taro", "14", 34),
@@ -159,7 +161,7 @@ private val testDeviceBuildSpecs = listOf(
     DeviceBuildSpec("Samsung Galaxy S24 Ultra", "samsung", "samsung", "SM-S928B", "e3qxxx", "e3q", "pineapple", "16", 36),
     DeviceBuildSpec("Samsung Galaxy S23 Ultra", "samsung", "samsung", "SM-S918B", "dm3qxxx", "dm3q", "kalama", "16", 36),
     DeviceBuildSpec("Google Pixel 9 Pro XL", "Google", "google", "GZC4K", "komodo", "komodo", "zuma", "16", 36),
-    DeviceBuildSpec("Google Pixel 8 Pro", "Google", "google", "GC3VE", "husky", "husky", "gs201", "16", 36),
+    DeviceBuildSpec("Google Pixel 8 Pro", "Google", "google", "GC3VE", "husky", "husky", "gs201", "16", 36, hardware = "husky"),
     DeviceBuildSpec("OnePlus 12", "OnePlus", "OnePlus", "CPH2573", "waffle", "waffle", "pineapple", "16", 36),
     DeviceBuildSpec("Xiaomi 14", "Xiaomi", "Xiaomi", "23127PN0CG", "houji", "houji", "pineapple", "16", 36),
     DeviceBuildSpec("Motorola Edge 50 Pro", "Motorola", "motorola", "XT2403-4", "manaus", "manaus", "sm8635", "16", 36),
@@ -170,7 +172,7 @@ private val testDeviceBuildSpecs = listOf(
     DeviceBuildSpec("Samsung Galaxy S24 Ultra", "samsung", "samsung", "SM-S928B", "e3qxxx", "e3q", "pineapple", "17", 37),
     DeviceBuildSpec("Samsung Galaxy S23 Ultra", "samsung", "samsung", "SM-S918B", "dm3qxxx", "dm3q", "kalama", "17", 37),
     DeviceBuildSpec("Google Pixel 9 Pro XL", "Google", "google", "GZC4K", "komodo", "komodo", "zuma", "17", 37),
-    DeviceBuildSpec("Google Pixel 8 Pro", "Google", "google", "GC3VE", "husky", "husky", "gs201", "17", 37),
+    DeviceBuildSpec("Google Pixel 8 Pro", "Google", "google", "GC3VE", "husky", "husky", "gs201", "17", 37, hardware = "husky"),
     DeviceBuildSpec("OnePlus 13", "OnePlus", "OnePlus", "CPH2653", "dodge", "dodge", "sun", "17", 37),
     DeviceBuildSpec("Xiaomi 14 Ultra", "Xiaomi", "Xiaomi", "24030PN60G", "aurora", "aurora", "pineapple", "17", 37),
     DeviceBuildSpec("Motorola Edge 50 Ultra", "Motorola", "motorola", "XT2401-1", "aito", "aito", "sm8650", "17", 37),
