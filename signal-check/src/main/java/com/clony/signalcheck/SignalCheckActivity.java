@@ -512,6 +512,7 @@ public class SignalCheckActivity extends Activity implements LocationListener {
                 gps.setText("GPS unavailable: location service not found.");
                 return;
             }
+
             String provider = null;
             if (hasFineLocationPermission()
                     && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
@@ -520,6 +521,7 @@ public class SignalCheckActivity extends Activity implements LocationListener {
                     && locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                 provider = LocationManager.NETWORK_PROVIDER;
             }
+
             if (provider == null) {
                 waitingForGpsFix = false;
                 gps.removeCallbacks(gpsTimeout);
