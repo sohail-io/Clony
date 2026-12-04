@@ -7,6 +7,7 @@
 #include <string>
 #include <unordered_map>
 #include <pthread.h>
+#include <sys/auxv.h>
 #include "./xdl.h"
 #include <android/log.h>
 #include <dlfcn.h>
@@ -32,6 +33,58 @@ static std::mutex sim_operator_identity_mutex;
 static std::unordered_map<std::string, std::string> sim_operator_identity_properties;
 static std::atomic<bool> gl_get_string_hook_installed(false);
 static const unsigned char* (*orig_gl_get_string)(unsigned int name) = nullptr;
+static std::atomic<bool> mask_unsupported_sme_features(false);
+static std::atomic<bool> getauxval_hook_installed(false);
+static unsigned long (*orig_getauxval)(unsigned long type) = nullptr;
+static std::mutex getauxval_hook_mutex;
+
+// Linux arm64 HWCAP2 bits for SME and its extensions. Android emulator images
+// can advertise these bits even when the virtual CPU traps SME instructions.
+#if defined(__aarch64__)
+static constexpr unsigned long kHwcap2SmeMask =
+        (0xffUL << 23) | (0x3fUL << 37) | (0x3fUL << 57);
+#else
+// SME is an AArch64-only feature and the 32-bit build cannot represent HWCAP2's
+// upper feature bits in unsigned long.
+static constexpr unsigned long kHwcap2SmeMask = 0;
+#endif
+
+static unsigned long my_getauxval(unsigned long type) {
+    if (orig_getauxval == nullptr) return 0;
+    unsigned long value = orig_getauxval(type);
+    if (type == AT_HWCAP2 && mask_unsupported_sme_features.load()) {
+        unsigned long filtered = value & ~kHwcap2SmeMask;
+        if (filtered != value) {
+            LOGD("API35 CPU capability guard: getauxval(AT_HWCAP2) raw=0x%lx filtered=0x%lx",
+                 value, filtered);
+        }
+        return filtered;
+    }
+    return value;
+}
+
+static bool install_getauxval_hook() {
+#if defined(__aarch64__)
+    std::lock_guard<std::mutex> lock(getauxval_hook_mutex);
+    if (getauxval_hook_installed.load()) return true;
+    void* target = DobbySymbolResolver("libc.so", "getauxval");
+    if (target == nullptr) {
+        LOGD("API35 CPU capability guard: libc getauxval symbol unavailable");
+        return false;
+    }
+    if (DobbyHook(target, reinterpret_cast<void*>(my_getauxval),
+                  reinterpret_cast<void**>(&orig_getauxval)) != 0
+            || orig_getauxval == nullptr) {
+        LOGD("API35 CPU capability guard: getauxval hook failed");
+        return false;
+    }
+    getauxval_hook_installed.store(true);
+    LOGD("API35 CPU capability guard: getauxval hook installed");
+    return true;
+#else
+    return false;
+#endif
+}
 
 static bool is_cpu_gpu_identity_property(const char *name) {
     if (name == nullptr) return false;
@@ -297,6 +350,24 @@ Java_top_niunaijun_blackbox_core_NativeCore_setHideCpuGpuInfo(
     env->DeleteLocalRef(buildClass);
     install_gl_get_string_hook();
     return success ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_top_niunaijun_blackbox_core_NativeCore_maskUnsupportedSmeCpuFeatures(
+        JNIEnv *, jclass, jboolean enabled) {
+    bool shouldMask = enabled == JNI_TRUE;
+    if (!shouldMask) {
+        mask_unsupported_sme_features.store(false);
+        return JNI_TRUE;
+    }
+    if (!install_getauxval_hook()) return JNI_FALSE;
+
+    unsigned long raw = orig_getauxval(AT_HWCAP2);
+    unsigned long filtered = raw & ~kHwcap2SmeMask;
+    mask_unsupported_sme_features.store(true);
+    LOGD("API35 CPU capability guard enabled raw_HWCAP2=0x%lx filtered_HWCAP2=0x%lx sme_bits=0x%lx",
+         raw, filtered, raw & kHwcap2SmeMask);
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

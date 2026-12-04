@@ -309,8 +309,11 @@ public class BActivityThread extends IBActivityThread.Stub {
                 relayUdp = false;
             }
             boolean remoteDnsEnabled = !isInstagramOnAndroid16;
+            boolean deferProxyHookInstall = Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM
+                    && "com.instagram.android".equals(appConfig.packageName);
             if (!NativeCore.configureProxy(nativeProxyType, nativeProxyHost, nativeProxyPort,
-                    nativeProxyUser, nativeProxyPassword, relayUdp, remoteDnsEnabled)) {
+                    nativeProxyUser, nativeProxyPassword, relayUdp, remoteDnsEnabled,
+                    deferProxyHookInstall)) {
                 android.util.Log.e("ClonyCloneProxy", "event=proxy_configure result=failure"
                         + " package=" + appConfig.packageName + " userId=" + appConfig.userId
                         + " elapsed_ms=" + (SystemClock.elapsedRealtime() - proxyConfigureStarted)
@@ -321,6 +324,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             android.util.Log.i("ClonyCloneProxy", "event=proxy_configure result=success"
                     + " package=" + appConfig.packageName + " userId=" + appConfig.userId
                     + " transport=" + (appConfig.proxyType == 0 ? "direct" : "sing_box_local_socks")
+                    + " hooks_deferred=" + deferProxyHookInstall
                     + " elapsed_ms=" + (SystemClock.elapsedRealtime() - proxyConfigureStarted)
                     + " endpoint_or_credentials_logged=false");
             int locationPattern = BLocationManager.get().getPattern(appConfig.userId, appConfig.packageName);
@@ -558,6 +562,12 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
 
         NativeCore.init(Build.VERSION.SDK_INT);
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM
+                && "com.instagram.android".equals(packageName)) {
+            boolean maskedSme = NativeCore.maskUnsupportedSmeCpuFeatures(true);
+            Slog.i(TAG, "API35 Instagram SME capability guard applied=" + maskedSme
+                    + " package=" + packageName + " process=" + processName);
+        }
         boolean hiddenApiAccessEnabled = NativeCore.disableHiddenApi();
         if (hiddenApiAccessEnabled) {
             Slog.i(TAG, "profile-crop-native-hooks hidden API access enabled package=" + packageName

@@ -7,7 +7,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.os.Bundle;
+import android.os.Build;
 import android.os.IBinder;
+import android.os.Parcel;
 import android.os.PersistableBundle;
 import android.view.View;
 import android.util.Log;
@@ -19,6 +21,7 @@ import black.android.app.BRActivityThread;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.app.CloneStaticTextOverlay;
+import top.niunaijun.blackbox.core.NativeCore;
 import top.niunaijun.blackbox.fake.hook.HookManager;
 import top.niunaijun.blackbox.fake.hook.IInjectHook;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
@@ -107,6 +110,137 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         HookManager.get().checkEnv(HCallbackProxy.class);
     }
 
+    private static void prepareInstagramActivityState(Activity activity, Bundle savedState) {
+        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.VANILLA_ICE_CREAM
+                || activity == null || !"com.instagram.android".equals(activity.getPackageName())) return;
+        // Use the exact loader that created this Activity. Some apps load feature
+        // classes through a runtime loader that differs from the Application loader.
+        ClassLoader activityLoader = activity.getClass().getClassLoader();
+        ClassLoader appClassLoader = canLoadInstagramParcelable(activityLoader)
+                ? activityLoader : BActivityThread.getApplicationClassLoader();
+        if (!canLoadInstagramParcelable(appClassLoader)) {
+            Log.e(TAG, "Instagram app loader cannot resolve MediaCaptureConfig; guestLoader="
+                    + loaderName(BActivityThread.getApplicationClassLoader()) + " activityLoader="
+                    + loaderName(activityLoader));
+        } else {
+            Log.i(TAG, "Instagram Parcelable loader=" + loaderName(appClassLoader));
+        }
+        setInstagramBundleClassLoader(savedState, appClassLoader);
+        Intent intent = activity.getIntent();
+        if (intent != null) {
+            // Keep the original, lazily parcelled Intent extras intact. Replacing
+            // them with getExtras()' copy can lose the loader attached to mExtras.
+            setInstagramIntentExtrasClassLoader(intent, appClassLoader);
+        }
+    }
+
+    private static boolean canLoadInstagramParcelable(ClassLoader classLoader) {
+        if (classLoader == null) return false;
+        try {
+            Class.forName("com.instagram.model.creation.MediaCaptureConfig", false, classLoader);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String loaderName(ClassLoader classLoader) {
+        return classLoader == null ? "null" : classLoader.toString();
+    }
+
+    private static void setInstagramBundleClassLoader(Bundle bundle, ClassLoader classLoader) {
+        if (bundle == null || classLoader == null) return;
+        bundle.setClassLoader(classLoader);
+    }
+
+    private static void setInstagramIntentExtrasClassLoader(Intent intent, ClassLoader classLoader) {
+        if (intent == null || classLoader == null) return;
+        intent.setExtrasClassLoader(classLoader);
+        // Verify/update Intent.mExtras itself. getExtras() returns a Bundle copy,
+        // so it cannot verify the loader on Android 15's lazily parcelled values.
+        try {
+            Field extrasField = Intent.class.getDeclaredField("mExtras");
+            extrasField.setAccessible(true);
+            Object internalExtras = extrasField.get(intent);
+            if (internalExtras instanceof Bundle) {
+                Bundle bundle = (Bundle) internalExtras;
+                bundle.setClassLoader(classLoader);
+                Log.i(TAG, "API35 internal Intent extras loader="
+                        + bundle.getClassLoader() + " intent=" + intent.getComponent()
+                        + " intentId=" + System.identityHashCode(intent)
+                        + " extrasId=" + System.identityHashCode(bundle));
+            } else {
+                Log.w(TAG, "API35 Intent has no Bundle mExtras; value=" + internalExtras);
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "API35 could not access Intent.mExtras; public loader applied", error);
+        }
+    }
+
+    private static void logInstagramIntentLoader(Activity activity, String stage) {
+        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.VANILLA_ICE_CREAM
+                || activity == null || !"com.instagram.android".equals(activity.getPackageName())) return;
+        Intent intent = activity.getIntent();
+        ClassLoader activityLoader = activity.getClass().getClassLoader();
+        ClassLoader parcelableLoader = canLoadInstagramParcelable(activityLoader)
+                ? activityLoader : BActivityThread.getApplicationClassLoader();
+        if (intent != null && parcelableLoader != null) {
+            setInstagramIntentExtrasClassLoader(intent, parcelableLoader);
+        }
+        Bundle extras = intent == null ? null : intent.getExtras();
+        Log.i(TAG, "Instagram intent loader stage=" + stage + " activity="
+                + activity.getClass().getName() + " activityLoader="
+                + activity.getClass().getClassLoader() + " extrasLoader="
+                + (extras == null ? "<none>" : extras.getClassLoader())
+                + " intentId=" + (intent == null ? "null" : System.identityHashCode(intent))
+                + " extrasCopyId=" + (extras == null ? "null" : System.identityHashCode(extras)));
+        try {
+            Class<?> configClass = Class.forName(
+                    "com.instagram.model.creation.MediaCaptureConfig", false,
+                    activity.getClass().getClassLoader());
+            Log.i(TAG, "Instagram MediaCaptureConfig resolves loader="
+                    + configClass.getClassLoader());
+        } catch (Throwable error) {
+            Log.e(TAG, "Instagram MediaCaptureConfig class probe failed", error);
+        }
+        // checkActivity() and diagnostics may inspect extras before Instagram's
+        // onCreate. Reapply on the original Intent immediately before delegation.
+        if (intent != null && parcelableLoader != null) {
+            setInstagramIntentExtrasClassLoader(intent, parcelableLoader);
+        }
+    }
+
+    private static void rehydrateInstagramIntentForApi35(Activity activity) {
+        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.VANILLA_ICE_CREAM
+                || activity == null || !"com.instagram.android".equals(activity.getPackageName())) return;
+        Intent original = activity.getIntent();
+        ClassLoader loader = activity.getClass().getClassLoader();
+        if (original == null || !canLoadInstagramParcelable(loader)) return;
+
+        Parcel parcel = Parcel.obtain();
+        try {
+            // AOSP API 35 Bundle lazily caches each Parcel value's class loader when
+            // it first unparcels. Reassigning the outer Bundle loader later is too
+            // late. Re-parcel the untouched payload to create fresh LazyValues, then
+            // set the guest loader before any extra is read from the new Intent.
+            original.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            Intent refreshed = Intent.CREATOR.createFromParcel(parcel);
+            setInstagramIntentExtrasClassLoader(refreshed, loader);
+            activity.setIntent(refreshed);
+            Log.i(TAG, "API35 rehydrated activity Intent oldId="
+                    + System.identityHashCode(original) + " newId="
+                    + System.identityHashCode(refreshed) + " activity="
+                    + activity.getClass().getName());
+        } catch (Throwable error) {
+            Log.e(TAG, "API35 failed to rehydrate Instagram activity Intent", error);
+            // Keep the existing Activity Intent usable if rehydration cannot run.
+            setInstagramIntentExtrasClassLoader(original, loader);
+        } finally {
+            parcel.recycle();
+        }
+    }
+
     private void checkActivity(Activity activity) {
         Log.d(TAG, "callActivityOnCreate: " + activity.getClass().getName());
         Intent activityIntent = activity.getIntent();
@@ -149,13 +283,26 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     @Override
     public Application newApplication(ClassLoader cl, String className, Context context) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         ContextCompat.fix(context);
-
-        return super.newApplication(cl, className, context);
+        Application application = super.newApplication(cl, className, context);
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM
+                && context != null && "com.instagram.android".equals(context.getPackageName())) {
+            boolean activated = NativeCore.activateDeferredProxyHooks();
+            Log.i("ClonyCloneProxy", "event=deferred_proxy_hooks_activated result="
+                    + (activated ? "success" : "failure") + " stage=after_application_attach"
+                    + " package=com.instagram.android");
+            if (!activated) {
+                throw new IllegalStateException("Could not activate Instagram proxy hooks after API 35 Application attach");
+            }
+        }
+        return application;
     }
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle, PersistableBundle persistentState) {
+        prepareInstagramActivityState(activity, icicle);
         checkActivity(activity);
+        rehydrateInstagramIntentForApi35(activity);
+        logInstagramIntentLoader(activity, "before-onCreate-persistable");
         super.callActivityOnCreate(activity, icicle, persistentState);
         if ("com.instagram.android".equals(activity.getPackageName())) {
             PackedLayoutResources.installForActivity(activity);
@@ -165,7 +312,10 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
+        prepareInstagramActivityState(activity, icicle);
         checkActivity(activity);
+        rehydrateInstagramIntentForApi35(activity);
+        logInstagramIntentLoader(activity, "before-onCreate");
         super.callActivityOnCreate(activity, icicle);
         if ("com.instagram.android".equals(activity.getPackageName())) {
             PackedLayoutResources.installForActivity(activity);
@@ -202,8 +352,48 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     }
 
     public Activity newActivity(ClassLoader cl, String className, Intent intent) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
+        // API 35 may route Clony's proxy stub through the cloned APK's factory.
+        // Load only our own proxy stubs from Clony's loader; guest activities keep
+        // the original virtual loader and factory path.
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM
+                && className != null
+                && className.startsWith("top.niunaijun.blackbox.proxy.")) {
+            // getApplication() is the virtual Instagram Application after binding;
+            // getContext() remains Clony's host context and owns the proxy classes.
+            ClassLoader hostLoader = BlackBoxCore.getContext() == null ? null
+                    : BlackBoxCore.getContext().getClassLoader();
+            if (hostLoader != null) cl = hostLoader;
+        }
+        boolean instagramActivity = className != null
+                && (className.startsWith("instagram.") || className.startsWith("com.instagram."));
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM
+                && instagramActivity) {
+            Log.i(TAG, "API35 newActivity before class=" + className + " intentId="
+                    + System.identityHashCode(intent) + " intent="
+                    + (intent == null ? "null" : intent.getComponent())
+                    + " loader=" + loaderName(cl));
+        }
+        if (intent != null && (instagramActivity || "com.instagram.android".equals(
+                intent.getComponent() == null ? null : intent.getComponent().getPackageName()))) {
+            ClassLoader extrasLoader = canLoadInstagramParcelable(cl)
+                    ? cl : BActivityThread.getApplicationClassLoader();
+            setInstagramIntentExtrasClassLoader(intent, extrasLoader);
+        }
         try {
-            return super.newActivity(cl, className, intent);
+            Activity activity = super.newActivity(cl, className, intent);
+            if (intent != null && instagramActivity) {
+                ClassLoader activityLoader = activity.getClass().getClassLoader();
+                if (canLoadInstagramParcelable(activityLoader)) {
+                    setInstagramIntentExtrasClassLoader(intent, activityLoader);
+                }
+                if (Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    Log.i(TAG, "API35 newActivity after class=" + className + " intentId="
+                            + System.identityHashCode(intent) + " activityId="
+                            + System.identityHashCode(activity) + " loader="
+                            + loaderName(activityLoader));
+                }
+            }
+            return activity;
         } catch (ClassNotFoundException e) {
             return mBaseInstrumentation.newActivity(cl, className, intent);
         }
