@@ -100,6 +100,10 @@ public class IPermissionManagerProxy extends BinderInvocationStub {
                     && HostRuntimePermissions.hasUnrequestedSmsPermission(args)) {
                 return PackageManager.PERMISSION_DENIED;
             }
+            if (args != null && args.length > 0 && args[0] instanceof String
+                    && HostRuntimePermissions.isCaptureOrMediaPermission((String) args[0])) {
+                args[0] = HostRuntimePermissions.getHostPermission((String) args[0]);
+            }
             HostRuntimePermissions.rewriteCurrentClonePackage(args);
             return method.invoke(who, args);
         }

@@ -14,6 +14,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Map;
@@ -47,8 +48,12 @@ public final class PackedLayoutResources extends Resources {
         if (context == null || loadedApk == null) return false;
         Resources base = context.getResources();
         try (InputStream ignored = base.getAssets().open("layouts.bin.spo")) {
+            ClassLoader classLoader = black.android.app.BRLoadedApk.get(loadedApk).getClassLoader();
+            if (classLoader == null) classLoader = context.getClassLoader();
+            bindResourceClassLoader(base, classLoader);
             PackedLayoutResources packed = new PackedLayoutResources(base,
                     context.getPackageName(), sourceDir);
+            bindResourceClassLoader(packed, classLoader);
             black.android.app.BRContextImpl.get(context)._set_mResources(packed);
             black.android.app.BRLoadedApk.get(loadedApk)._set_mResources(packed);
             Slog.i(TAG, "packed layout support installed package=" + context.getPackageName()
@@ -71,6 +76,8 @@ public final class PackedLayoutResources extends Resources {
         if (activity == null) return;
         try {
             Resources activityResources = activity.getResources();
+            ClassLoader classLoader = activity.getClassLoader();
+            bindResourceClassLoader(activityResources, classLoader);
             String sourceDir = activity.getApplicationInfo() == null
                     ? null : activity.getApplicationInfo().sourceDir;
             try (InputStream ignored = activityResources.getAssets().open("layouts.bin.spo")) {
@@ -78,6 +85,7 @@ public final class PackedLayoutResources extends Resources {
                         ? (PackedLayoutResources) activityResources
                         : new PackedLayoutResources(activityResources,
                                 activity.getPackageName(), sourceDir);
+                bindResourceClassLoader(packed, classLoader);
                 Context context = activity.getBaseContext();
                 while (context instanceof ContextWrapper) {
                     Context next = ((ContextWrapper) context).getBaseContext();
@@ -122,12 +130,15 @@ public final class PackedLayoutResources extends Resources {
         try {
             Object loadedApk = black.android.app.BRContextImpl.get(context).mPackageInfo();
             Resources base = context.getResources();
+            ClassLoader classLoader = application.getClassLoader();
+            bindResourceClassLoader(base, classLoader);
             String sourceDir = application.getApplicationInfo() == null
                     ? null : application.getApplicationInfo().sourceDir;
             try (InputStream ignored = base.getAssets().open("layouts.bin.spo")) {
                 PackedLayoutResources packed = base instanceof PackedLayoutResources
                         ? (PackedLayoutResources) base
                         : new PackedLayoutResources(base, application.getPackageName(), sourceDir);
+                bindResourceClassLoader(packed, classLoader);
                 black.android.app.BRContextImpl.get(context)._set_mResources(packed);
                 if (loadedApk != null) {
                     black.android.app.BRLoadedApk.get(loadedApk)._set_mResources(packed);
@@ -139,6 +150,33 @@ public final class PackedLayoutResources extends Resources {
         } catch (Throwable error) {
             Slog.w(TAG, "could not install application packed layout resources package="
                     + application.getPackageName(), error);
+        }
+    }
+
+    /** Keep XML drawable inflation inside the guest APK's class space. */
+    private static void bindResourceClassLoader(Resources resources, ClassLoader classLoader) {
+        if (resources == null || classLoader == null) return;
+        try {
+            Field resourceLoader = Resources.class.getDeclaredField("mClassLoader");
+            resourceLoader.setAccessible(true);
+            ClassLoader previousLoader = (ClassLoader) resourceLoader.get(resources);
+            if (previousLoader == classLoader) return;
+            resourceLoader.set(resources, classLoader);
+
+            // Resources caches a DrawableInflater created with its original loader.
+            // Clear it so custom drawable classes in the cloned APK resolve correctly.
+            Field drawableInflater = Resources.class.getDeclaredField("mDrawableInflater");
+            drawableInflater.setAccessible(true);
+            drawableInflater.set(resources, null);
+            Slog.i(TAG, "resource drawable classloader rebound resource="
+                    + resources.getClass().getName() + " previous="
+                    + (previousLoader == null ? "null" : previousLoader.getClass().getName())
+                    + " guest=" + classLoader.getClass().getName());
+        } catch (Throwable error) {
+            Slog.w(TAG, "could not bind guest drawable classloader resource="
+                    + resources.getClass().getName() + " guest="
+                    + classLoader.getClass().getName() + " reason="
+                    + error.getClass().getSimpleName(), error);
         }
     }
 

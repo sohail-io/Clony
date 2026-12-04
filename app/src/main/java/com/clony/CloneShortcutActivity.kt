@@ -229,6 +229,7 @@ class CloneShortcutActivity : ComponentActivity() {
                 arrayOf(Manifest.permission.CAMERA),
                 REQUEST_CODE_CAMERA_PERMISSION
             )
+
             return
         }
         startCloneLaunch(packageName, userId)

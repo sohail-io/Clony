@@ -857,6 +857,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 return PackageManager.PERMISSION_DENIED;
             }
             if (HostRuntimePermissions.isHostRuntimePermission(permission)) {
+                args[0] = HostRuntimePermissions.getHostPermission(permission);
                 if (args.length > 2 && args[1] instanceof Integer
                         && ((Integer) args[1]) == android.os.Process.myPid()) {
                     args[2] = BlackBoxCore.getHostUid();
@@ -919,6 +920,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 args[2] = BlackBoxCore.getHostUid();
             }
             if (HostRuntimePermissions.isHostRuntimePermission(permission)) {
+                args[0] = HostRuntimePermissions.getHostPermission(permission);
                 return method.invoke(who, args);
             }
             int checkedUid = uidIndex < 0 ? -1 : MethodParameterUtils.toInt(args[uidIndex]);
