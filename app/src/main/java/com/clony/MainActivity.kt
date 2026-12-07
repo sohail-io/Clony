@@ -120,8 +120,6 @@ import top.niunaijun.blackbox.core.network.CloneProxyConfig
 import top.niunaijun.blackbox.core.network.CloneProxyStore
 import top.niunaijun.blackbox.fake.service.VirtualDeviceIdentity
 import top.niunaijun.blackbox.fake.frameworks.BAccountManager
-import top.niunaijun.blackbox.fake.frameworks.BLocationManager
-import top.niunaijun.blackbox.entity.location.BLocation
 import java.util.Locale
 import java.util.UUID
 import io.nekohasekai.sagernet.database.ProxyEntity
@@ -782,7 +780,7 @@ class MainActivity : ComponentActivity() {
                     runtime.stopPackage(tile.packageName, userId)
                     Log.i(TRACE_TAG, "clone_delete stage=stop_complete package=${tile.packageName} userId=$userId")
                     runCatching {
-                        applySpoofLocation(tile.packageName, userId, CloneSpoofLocationSettings())
+                        disableSpoofLocationOverride(tile.packageName, userId)
                     }.onFailure {
                         Log.w(TRACE_TAG, "clone_delete stage=spoof_location_disable_failed package=${tile.packageName} userId=$userId", it)
                     }
@@ -987,15 +985,12 @@ class MainActivity : ComponentActivity() {
                                 this@MainActivity, tile.packageName, userId, options
                             )
                             if (!networkSaved) return@withContext false
-                            val location = CloneSpoofLocationStore.resolveForIdentity(
-                                options,
-                                CloneSpoofLocationStore.read(this@MainActivity, tile.packageName, userId)
-                            )
+                            val location = CloneSpoofLocationSettings()
                             if (!CloneSpoofLocationStore.write(
                                     this@MainActivity, tile.packageName, userId, location
                                 )
                             ) return@withContext false
-                            CloneSpoofLocationStore.apply(tile.packageName, userId, location)
+                            disableSpoofLocationOverride(tile.packageName, userId)
                             true
                         }
                     }
@@ -1151,6 +1146,14 @@ class MainActivity : ComponentActivity() {
                         previousProxy.sameProxyEndpoint(selectedConfig)
                     ) {
                         CloneProxyStore.save(this@MainActivity, tile.packageName, userId, selectedConfig)
+                        val disabledLocation = CloneSpoofLocationSettings()
+                        if (!CloneSpoofLocationStore.write(
+                                this@MainActivity, tile.packageName, userId, disabledLocation
+                            )
+                        ) {
+                            error("Couldn't clear the copy's previous mock location.")
+                        }
+                        disableSpoofLocationOverride(tile.packageName, userId)
                         BlackBoxCore.get().stopPackage(tile.packageName, userId)
                         return@withContext selectedConfig to test?.summary
                     }
@@ -1160,7 +1163,7 @@ class MainActivity : ComponentActivity() {
                     val previousLocation = CloneSpoofLocationStore.read(
                         this@MainActivity, tile.packageName, userId
                     )
-                    var resolvedLocation = CloneSpoofLocationSettings()
+                    val defaultLocation = CloneSpoofLocationSettings()
                     try {
                         CloneProxyStore.save(this@MainActivity, tile.packageName, userId, selectedConfig)
                         if (!CloneNetworkIdentityStore.updateProxyRegion(
@@ -1169,15 +1172,11 @@ class MainActivity : ComponentActivity() {
                         ) {
                             error("Couldn't clear the previous proxy region setting.")
                         }
-                        val updatedNetwork = CloneNetworkIdentityStore.read(
-                            this@MainActivity, tile.packageName, userId
-                        )
-                        resolvedLocation = CloneSpoofLocationStore.resolveForIdentity(updatedNetwork)
                         if (!CloneSpoofLocationStore.write(
-                                this@MainActivity, tile.packageName, userId, resolvedLocation
+                                this@MainActivity, tile.packageName, userId, defaultLocation
                             )
                         ) {
-                            error("Couldn't update the copy's mock location.")
+                            error("Couldn't clear the copy's previous mock location.")
                         }
                     } catch (error: Throwable) {
                         runCatching {
@@ -1192,11 +1191,11 @@ class MainActivity : ComponentActivity() {
                             CloneSpoofLocationStore.write(
                                 this@MainActivity, tile.packageName, userId, previousLocation
                             )
-                            applySpoofLocation(tile.packageName, userId, previousLocation)
+                            disableSpoofLocationOverride(tile.packageName, userId)
                         }
                         throw error
                     }
-                    applySpoofLocation(tile.packageName, userId, resolvedLocation)
+                    disableSpoofLocationOverride(tile.packageName, userId)
                     BlackBoxCore.get().stopPackage(tile.packageName, userId)
                     selectedConfig to test?.summary
                 }
@@ -1227,14 +1226,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun applySpoofLocation(
-        packageName: String,
-        userId: Int,
-        settings: CloneSpoofLocationSettings
-    ) {
-        val normalized = settings.normalized()
-        CloneSpoofLocationStore.apply(packageName, userId, normalized)
-        Log.i(TRACE_TAG, "clone_feed_identity event=location_override package=$packageName userId=$userId enabled=${normalized.enabled} coordinates_logged=false")
+    private fun disableSpoofLocationOverride(packageName: String, userId: Int) {
+        CloneSpoofLocationStore.disableVirtualOverride(packageName, userId)
+        Log.i(TRACE_TAG, "clone_feed_identity event=location_override package=$packageName userId=$userId enabled=false")
     }
 
     private fun shortcutPreferenceKey(packageName: String, userId: Int) = "$packageName:$userId"
@@ -1374,7 +1368,7 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 error("Couldn't save the reCAPTCHA preference for copy ${index + 1}.")
                             }
-                            val cloneLocation = CloneSpoofLocationStore.resolveForIdentity(networkOptions)
+                            val cloneLocation = CloneSpoofLocationSettings()
                             if (!CloneSpoofLocationStore.write(
                                     this@MainActivity,
                                     tile.packageName,
@@ -1384,7 +1378,7 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 error("Couldn't save the location setting for copy ${index + 1}.")
                             }
-                            applySpoofLocation(tile.packageName, user.id, cloneLocation)
+                            disableSpoofLocationOverride(tile.packageName, user.id)
                             val packageInstallStarted = SystemClock.elapsedRealtime()
                             Log.i(TRACE_TAG, "clone_create stage=package_install_begin package=${tile.packageName} userId=${user.id}")
                             val result = runtime.installInstalledPackageAsUser(tile.packageName, user.id)
@@ -1446,11 +1440,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             runCatching {
-                                applySpoofLocation(
-                                    tile.packageName,
-                                    createdUserId,
-                                    CloneSpoofLocationSettings()
-                                )
+                                disableSpoofLocationOverride(tile.packageName, createdUserId)
                                 CloneSpoofLocationStore.delete(
                                     this@MainActivity,
                                     tile.packageName,
@@ -1565,14 +1555,14 @@ class MainActivity : ComponentActivity() {
                     Log.i(TRACE_TAG, "container_add stage=package_install_complete package=${tile.packageName} userId=$userId success=${install.success} elapsed_ms=${SystemClock.elapsedRealtime() - packageInstallStarted}")
                     if (!install.success) error(install.msg?.takeIf(String::isNotBlank)
                         ?: "The runtime couldn't add ${tile.label} to this container.")
-                    val cloneLocation = CloneSpoofLocationStore.resolveForIdentity(networkOptions)
+                    val cloneLocation = CloneSpoofLocationSettings()
                     if (!CloneSpoofLocationStore.write(
                             this@MainActivity, tile.packageName, userId, cloneLocation
                         )) {
                         runtime.uninstallPackageAsUser(tile.packageName, userId)
                         error("Couldn't save the location setting for ${tile.label}.")
                     }
-                    applySpoofLocation(tile.packageName, userId, cloneLocation)
+                    disableSpoofLocationOverride(tile.packageName, userId)
                     if (!ClonePackageNameStore.write(this@MainActivity, tile.packageName, userId,
                             proposedPackageName)) {
                         runtime.uninstallPackageAsUser(tile.packageName, userId)

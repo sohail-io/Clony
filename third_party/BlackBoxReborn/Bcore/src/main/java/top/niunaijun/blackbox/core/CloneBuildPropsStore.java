@@ -27,7 +27,50 @@ public final class CloneBuildPropsStore {
             "osVersion",
             "release",
             "sdkInt",
-            "hardware"
+            "hardware",
+            "display",
+            "tags",
+            "type",
+            "user",
+            "sku",
+            "odmSku",
+            "socManufacturer",
+            "socModel",
+            "supportedAbis",
+            "supported32BitAbis",
+            "supported64BitAbis",
+            "baseOs",
+            "codename",
+            "incremental",
+            "previewSdkInt",
+            "securityPatch",
+            "mediaPerformanceClass",
+            "releaseOrCodename",
+            "releaseOrPreviewDisplay",
+            "sdkIntFull",
+            "hardwareEgl",
+            "hardwareVulkan",
+            "hardwareGralloc",
+            "bootHardware",
+            "serial",
+            "strongboxManufacturer",
+            "strongboxModel",
+            "ro.product.system.device",
+            "ro.product.system.name",
+            "ro.product.system_ext.device",
+            "ro.product.system_ext.name",
+            "ro.product.product.device",
+            "ro.product.product.name",
+            "ro.product.vendor.device",
+            "ro.product.vendor.name",
+            "ro.product.odm.device",
+            "ro.product.odm.name",
+            "ro.product.system_dlkm.device",
+            "ro.product.system_dlkm.model",
+            "ro.product.system_dlkm.name",
+            "ro.product.vendor_dlkm.device",
+            "ro.product.vendor_dlkm.model",
+            "ro.product.vendor_dlkm.name"
     };
 
     private CloneBuildPropsStore() {
@@ -87,20 +130,39 @@ public final class CloneBuildPropsStore {
             for (int characterIndex = 0; characterIndex < value.length(); characterIndex++) {
                 char character = value.charAt(characterIndex);
                 if (character < 0x20 || character > 0x7e) return false;
-                if (index == 9 && Character.isWhitespace(character)) return false;
+                if ("fingerprint".equals(PROPERTY_NAMES[index]) && Character.isWhitespace(character)) {
+                    return false;
+                }
             }
-            if (index == 12 && !value.isEmpty()) {
+            String propertyName = PROPERTY_NAMES[index];
+            if ("time".equals(propertyName) && !value.isEmpty()) {
                 try {
                     if (Long.parseLong(value) < 0) return false;
                 } catch (NumberFormatException invalidTime) {
                     return false;
                 }
             }
-            if (index == 15 && !value.isEmpty()) {
+            if ("sdkInt".equals(propertyName) && !value.isEmpty()) {
                 try {
                     int sdkInt = Integer.parseInt(value);
                     if (sdkInt < 1) return false;
                 } catch (NumberFormatException invalidSdkInt) {
+                    return false;
+                }
+            }
+            if ("previewSdkInt".equals(propertyName) || "mediaPerformanceClass".equals(propertyName)) {
+                if (!value.isEmpty()) {
+                    try {
+                        if (Integer.parseInt(value) < 0) return false;
+                    } catch (NumberFormatException invalidInteger) {
+                        return false;
+                    }
+                }
+            }
+            if ("sdkIntFull".equals(propertyName) && !value.isEmpty()) {
+                try {
+                    if (Integer.parseInt(value) < 0) return false;
+                } catch (NumberFormatException invalidSdkIntFull) {
                     return false;
                 }
             }

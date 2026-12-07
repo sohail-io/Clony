@@ -6,6 +6,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 #include <pthread.h>
 #include "./xdl.h"
 #include <android/log.h>
@@ -38,10 +39,7 @@ static bool is_cpu_gpu_identity_property(const char *name) {
     return strcmp(name, "ro.hardware") == 0
             || strcmp(name, "ro.boot.hardware") == 0
             || strcmp(name, "ro.product.board") == 0
-            || strcmp(name, "ro.board.platform") == 0
-            || strcmp(name, "ro.hardware.egl") == 0
-            || strcmp(name, "ro.hardware.vulkan") == 0
-            || strcmp(name, "ro.hardware.gralloc") == 0
+            // Keep graphics driver selectors host-provided so Android can load its installed drivers.
             || strcmp(name, "ro.gfx.driver.0") == 0
             || strncmp(name, "ro.soc.", 7) == 0
             || strncmp(name, "ro.vendor.soc.", 14) == 0;
@@ -182,7 +180,6 @@ SpoofedProp spoofed_props[] = {
         {"ro.build.tags", "release-keys"},
         {"ro.kernel.qemu", "0"},
         {"ro.kernel.android.qemud", ""},
-        {"ro.hardware.egl", "adreno"},
         {"ro.boot.qemu", "0"},
     {nullptr, nullptr} 
 };
@@ -232,8 +229,54 @@ static const char *product_model_properties[] = {
         "ro.product.product.model",
         "ro.product.system_ext.model",
         "ro.product.bootimage.model",
+        "ro.product.system_dlkm.model",
+        "ro.product.vendor_dlkm.model",
+        "ro.product.odm_dlkm.model",
         nullptr
 };
+
+static const char *product_partitions[] = {
+        "system", "system_ext", "product", "vendor", "odm", "bootimage",
+        "system_dlkm", "vendor_dlkm", "odm_dlkm", nullptr
+};
+
+static const char *explicit_product_partition_properties[] = {
+        "ro.product.system.device", "ro.product.system.name",
+        "ro.product.system_ext.device", "ro.product.system_ext.name",
+        "ro.product.product.device", "ro.product.product.name",
+        "ro.product.vendor.device", "ro.product.vendor.name",
+        "ro.product.odm.device", "ro.product.odm.name",
+        "ro.product.system_dlkm.device", "ro.product.system_dlkm.model",
+        "ro.product.system_dlkm.name", "ro.product.vendor_dlkm.device",
+        "ro.product.vendor_dlkm.model", "ro.product.vendor_dlkm.name",
+        nullptr
+};
+
+static bool is_explicit_product_partition_property(const char *name) {
+    if (name == nullptr) return false;
+    for (int index = 0; explicit_product_partition_properties[index] != nullptr; index++) {
+        if (strcmp(name, explicit_product_partition_properties[index]) == 0) return true;
+    }
+    return false;
+}
+
+static void add_product_partition_properties(
+        std::unordered_map<std::string, std::string> *properties,
+        const char *suffix, const std::string &value) {
+    if (properties == nullptr || suffix == nullptr || value.empty()) return;
+    for (int index = 0; product_partitions[index] != nullptr; index++) {
+        (*properties)[std::string("ro.product.") + product_partitions[index] + "." + suffix] = value;
+    }
+}
+
+static void add_build_partition_properties(
+        std::unordered_map<std::string, std::string> *properties,
+        const char *suffix, const std::string &value) {
+    if (properties == nullptr || suffix == nullptr || value.empty()) return;
+    for (int index = 0; product_partitions[index] != nullptr; index++) {
+        (*properties)[std::string("ro.") + product_partitions[index] + ".build." + suffix] = value;
+    }
+}
 
 static bool is_product_model_property(const char *name) {
     if (name == nullptr) return false;
@@ -252,6 +295,7 @@ static void add_product_model_properties(
 }
 
 static const char *system_property_for_build_prop(const char *name) {
+    if (is_explicit_product_partition_property(name)) return name;
     if (strcmp(name, "deviceName") == 0) return "ro.product.marketname";
     if (strcmp(name, "manufacturer") == 0) return "ro.product.manufacturer";
     if (strcmp(name, "brand") == 0) return "ro.product.brand";
@@ -268,6 +312,32 @@ static const char *system_property_for_build_prop(const char *name) {
     if (strcmp(name, "time") == 0) return "ro.build.date.utc";
     if (strcmp(name, "release") == 0) return "ro.build.version.release";
     if (strcmp(name, "sdkInt") == 0) return "ro.build.version.sdk";
+    if (strcmp(name, "display") == 0) return "ro.build.display.id";
+    if (strcmp(name, "tags") == 0) return "ro.build.tags";
+    if (strcmp(name, "type") == 0) return "ro.build.type";
+    if (strcmp(name, "user") == 0) return "ro.build.user";
+    if (strcmp(name, "sku") == 0) return "ro.boot.hardware.sku";
+    if (strcmp(name, "odmSku") == 0) return "ro.boot.product.hardware.sku";
+    if (strcmp(name, "socManufacturer") == 0) return "ro.soc.manufacturer";
+    if (strcmp(name, "socModel") == 0) return "ro.soc.model";
+    if (strcmp(name, "supportedAbis") == 0) return "ro.product.cpu.abilist";
+    if (strcmp(name, "supported32BitAbis") == 0) return "ro.product.cpu.abilist32";
+    if (strcmp(name, "supported64BitAbis") == 0) return "ro.product.cpu.abilist64";
+    if (strcmp(name, "baseOs") == 0) return "ro.build.version.base_os";
+    if (strcmp(name, "codename") == 0) return "ro.build.version.codename";
+    if (strcmp(name, "incremental") == 0) return "ro.build.version.incremental";
+    if (strcmp(name, "previewSdkInt") == 0) return "ro.build.version.preview_sdk";
+    if (strcmp(name, "securityPatch") == 0) return "ro.build.version.security_patch";
+    if (strcmp(name, "mediaPerformanceClass") == 0) return "ro.odm.build.media_performance_class";
+    if (strcmp(name, "releaseOrCodename") == 0) return "ro.build.version.release_or_codename";
+    if (strcmp(name, "releaseOrPreviewDisplay") == 0) return "ro.build.version.release_or_preview_display";
+    if (strcmp(name, "hardwareEgl") == 0) return "ro.hardware.egl";
+    if (strcmp(name, "hardwareVulkan") == 0) return "ro.hardware.vulkan";
+    if (strcmp(name, "hardwareGralloc") == 0) return "ro.hardware.gralloc";
+    if (strcmp(name, "bootHardware") == 0) return "ro.boot.hardware";
+    if (strcmp(name, "serial") == 0) return "ro.serialno";
+    if (strcmp(name, "strongboxManufacturer") == 0) return "ro.strongbox.manufacturer";
+    if (strcmp(name, "strongboxModel") == 0) return "ro.strongbox.model";
     return nullptr;
 }
 
@@ -283,16 +353,28 @@ static const char *build_field_for_build_prop(const char *name) {
     if (strcmp(name, "fingerprint") == 0) return "FINGERPRINT";
     if (strcmp(name, "build") == 0) return "ID";
     if (strcmp(name, "host") == 0) return "HOST";
+    if (strcmp(name, "display") == 0) return "DISPLAY";
+    if (strcmp(name, "tags") == 0) return "TAGS";
+    if (strcmp(name, "type") == 0) return "TYPE";
+    if (strcmp(name, "user") == 0) return "USER";
+    if (strcmp(name, "sku") == 0) return "SKU";
+    if (strcmp(name, "odmSku") == 0) return "ODM_SKU";
+    if (strcmp(name, "socManufacturer") == 0) return "SOC_MANUFACTURER";
+    if (strcmp(name, "socModel") == 0) return "SOC_MODEL";
+    if (strcmp(name, "serial") == 0) return "SERIAL";
+    if (strcmp(name, "strongboxManufacturer") == 0) return "STRONGBOX_MANUFACTURER";
+    if (strcmp(name, "strongboxModel") == 0) return "STRONGBOX_MODEL";
     return nullptr;
 }
 
 static bool set_build_string_field(JNIEnv *env, jclass buildClass,
-                                   const char *fieldName, const char *value) {
+                                   const char *fieldName, const char *value,
+                                   bool required = true) {
     if (fieldName == nullptr || value == nullptr) return true;
     jfieldID field = env->GetStaticFieldID(buildClass, fieldName, "Ljava/lang/String;");
     if (field == nullptr || env->ExceptionCheck()) {
         if (env->ExceptionCheck()) env->ExceptionClear();
-        return false;
+        return !required;
     }
     jstring stringValue = env->NewStringUTF(value);
     if (stringValue == nullptr || env->ExceptionCheck()) {
@@ -303,6 +385,61 @@ static bool set_build_string_field(JNIEnv *env, jclass buildClass,
     bool success = !env->ExceptionCheck();
     if (!success) env->ExceptionClear();
     env->DeleteLocalRef(stringValue);
+    return success;
+}
+
+static bool set_build_string_array_field(JNIEnv *env, jclass buildClass,
+                                         const char *fieldName, const std::string &value) {
+    if (fieldName == nullptr) return true;
+    jfieldID field = env->GetStaticFieldID(buildClass, fieldName, "[Ljava/lang/String;");
+    if (field == nullptr || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return false;
+    }
+    jclass stringClass = env->FindClass("java/lang/String");
+    if (stringClass == nullptr || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return false;
+    }
+    std::vector<std::string> entries;
+    size_t start = 0;
+    while (start <= value.size()) {
+        size_t separator = value.find(',', start);
+        std::string entry = value.substr(start, separator == std::string::npos
+                ? std::string::npos : separator - start);
+        if (!entry.empty()) entries.push_back(entry);
+        if (separator == std::string::npos) break;
+        start = separator + 1;
+    }
+    jobjectArray array = env->NewObjectArray(static_cast<jsize>(entries.size()), stringClass, nullptr);
+    if (array == nullptr || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(stringClass);
+        return false;
+    }
+    bool success = true;
+    for (size_t index = 0; index < entries.size(); ++index) {
+        jstring entry = env->NewStringUTF(entries[index].c_str());
+        if (entry == nullptr || env->ExceptionCheck()) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            success = false;
+            break;
+        }
+        env->SetObjectArrayElement(array, static_cast<jsize>(index), entry);
+        env->DeleteLocalRef(entry);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            success = false;
+            break;
+        }
+    }
+    if (success) {
+        env->SetStaticObjectField(buildClass, field, array);
+        success = !env->ExceptionCheck();
+        if (!success) env->ExceptionClear();
+    }
+    env->DeleteLocalRef(array);
+    env->DeleteLocalRef(stringClass);
     return success;
 }
 
@@ -407,12 +544,13 @@ Java_top_niunaijun_blackbox_core_NativeCore_setSimOperatorIdentity(
 }
 
 static bool set_version_string_field(JNIEnv *env, jclass versionClass,
-                                     const char *fieldName, const char *value) {
+                                     const char *fieldName, const char *value,
+                                     bool required = true) {
     if (fieldName == nullptr || value == nullptr) return true;
     jfieldID field = env->GetStaticFieldID(versionClass, fieldName, "Ljava/lang/String;");
     if (field == nullptr || env->ExceptionCheck()) {
         if (env->ExceptionCheck()) env->ExceptionClear();
-        return false;
+        return !required;
     }
     jstring stringValue = env->NewStringUTF(value);
     if (stringValue == nullptr || env->ExceptionCheck()) {
@@ -427,12 +565,12 @@ static bool set_version_string_field(JNIEnv *env, jclass versionClass,
 }
 
 static bool set_version_int_field(JNIEnv *env, jclass versionClass,
-                                  const char *fieldName, jint value) {
+                                  const char *fieldName, jint value, bool required = true) {
     if (fieldName == nullptr) return true;
     jfieldID field = env->GetStaticFieldID(versionClass, fieldName, "I");
     if (field == nullptr || env->ExceptionCheck()) {
         if (env->ExceptionCheck()) env->ExceptionClear();
-        return false;
+        return !required;
     }
     env->SetStaticIntField(versionClass, field, value);
     bool success = !env->ExceptionCheck();
@@ -690,7 +828,7 @@ Java_top_niunaijun_blackbox_core_NativeCore_setBuildPropsNative(
         env->ExceptionClear();
         return JNI_FALSE;
     }
-    if (nameCount != valueCount || nameCount > 32) return JNI_FALSE;
+    if (nameCount != valueCount || nameCount > 64) return JNI_FALSE;
 
     std::unordered_map<std::string, std::string> requestedValues;
     std::unordered_map<std::string, std::string> nextProperties;
@@ -727,7 +865,8 @@ Java_top_niunaijun_blackbox_core_NativeCore_setBuildPropsNative(
         if (valueString != nullptr) env->DeleteLocalRef(valueString);
 
         bool knownName = system_property_for_build_prop(name.c_str()) != nullptr
-                || strcmp(name.c_str(), "osVersion") == 0;
+                || strcmp(name.c_str(), "osVersion") == 0
+                || strcmp(name.c_str(), "sdkIntFull") == 0;
         if (!knownName || value.size() >= PROP_VALUE_MAX) return JNI_FALSE;
         for (unsigned char character : value) {
             if (character < 0x20 || character > 0x7e) return JNI_FALSE;
@@ -735,22 +874,41 @@ Java_top_niunaijun_blackbox_core_NativeCore_setBuildPropsNative(
         if (!value.empty()) requestedValues[name] = value;
     }
 
-    jint sdkIntValue = 0;
-    auto sdkInt = requestedValues.find("sdkInt");
-    if (sdkInt != requestedValues.end()) {
+    auto parseInt = [&requestedValues](const char *name, jint *parsed, bool mustBePositive) {
+        auto entry = requestedValues.find(name);
+        if (entry == requestedValues.end()) return true;
         char *end = nullptr;
-        long long parsedSdkInt = strtoll(sdkInt->second.c_str(), &end, 10);
-        if (end == sdkInt->second.c_str() || *end != '\0' || parsedSdkInt < 1
-                || parsedSdkInt > std::numeric_limits<jint>::max()) {
-            return JNI_FALSE;
-        }
-        sdkIntValue = static_cast<jint>(parsedSdkInt);
-    }
+        long long number = strtoll(entry->second.c_str(), &end, 10);
+        if (end == entry->second.c_str() || *end != '\0'
+                || (mustBePositive ? number < 1 : number < 0)
+                || number > std::numeric_limits<jint>::max()) return false;
+        *parsed = static_cast<jint>(number);
+        return true;
+    };
+    jint sdkIntValue = 0;
+    jint previewSdkIntValue = 0;
+    jint mediaPerformanceClassValue = 0;
+    jint sdkIntFullValue = 0;
+    auto sdkInt = requestedValues.find("sdkInt");
+    auto sdkIntFull = requestedValues.find("sdkIntFull");
+    if (!parseInt("sdkInt", &sdkIntValue, true)
+            || !parseInt("previewSdkInt", &previewSdkIntValue, false)
+            || !parseInt("mediaPerformanceClass", &mediaPerformanceClassValue, false)
+            || !parseInt("sdkIntFull", &sdkIntFullValue, false)) return JNI_FALSE;
 
     auto deviceName = requestedValues.find("deviceName");
     auto model = requestedValues.find("model");
+    std::unordered_map<std::string, std::string> explicitProductPartitionOverrides;
     for (const auto &entry : requestedValues) {
-        if (entry.first == "osVersion") continue;
+        if (entry.first == "osVersion" || entry.first == "sdkIntFull") continue;
+        // EGL/Vulkan/gralloc properties select native driver libraries present on the host.
+        // A cloned device profile cannot replace those libraries, and an invented value can abort rendering.
+        if (entry.first == "hardwareEgl" || entry.first == "hardwareVulkan"
+                || entry.first == "hardwareGralloc") continue;
+        if (is_explicit_product_partition_property(entry.first.c_str())) {
+            explicitProductPartitionOverrides[entry.first] = entry.second;
+            continue;
+        }
         const char *propertyName = system_property_for_build_prop(entry.first.c_str());
         if (propertyName == nullptr) continue;
 
@@ -769,12 +927,70 @@ Java_top_niunaijun_blackbox_core_NativeCore_setBuildPropsNative(
         } else {
             nextProperties[propertyName] = entry.second;
         }
+
+        const char *productSuffix = nullptr;
+        if (entry.first == "manufacturer") productSuffix = "manufacturer";
+        else if (entry.first == "brand") productSuffix = "brand";
+        else if (entry.first == "device") productSuffix = "device";
+        else if (entry.first == "model") productSuffix = "model";
+        else if (entry.first == "product") productSuffix = "name";
+        if (productSuffix != nullptr) {
+            add_product_partition_properties(&nextProperties, productSuffix, entry.second);
+        }
+
+        const char *buildSuffix = nullptr;
+        if (entry.first == "fingerprint") buildSuffix = "fingerprint";
+        else if (entry.first == "build") buildSuffix = "id";
+        else if (entry.first == "display") buildSuffix = "display.id";
+        else if (entry.first == "tags") buildSuffix = "tags";
+        else if (entry.first == "type") buildSuffix = "type";
+        else if (entry.first == "user") buildSuffix = "user";
+        else if (entry.first == "incremental") buildSuffix = "version.incremental";
+        else if (entry.first == "release") buildSuffix = "version.release";
+        else if (entry.first == "baseOs") buildSuffix = "version.base_os";
+        else if (entry.first == "codename") buildSuffix = "version.codename";
+        else if (entry.first == "releaseOrCodename") buildSuffix = "version.release_or_codename";
+        else if (entry.first == "releaseOrPreviewDisplay") {
+            buildSuffix = "version.release_or_preview_display";
+        }
+        else if (entry.first == "sdkInt") buildSuffix = "version.sdk";
+        else if (entry.first == "previewSdkInt") buildSuffix = "version.preview_sdk";
+        else if (entry.first == "securityPatch") buildSuffix = "version.security_patch";
+        if (buildSuffix != nullptr) {
+            add_build_partition_properties(&nextProperties, buildSuffix, entry.second);
+        }
     }
 
     if (model != requestedValues.end()) {
         add_product_model_properties(&nextProperties, model->second);
     } else if (deviceName != requestedValues.end()) {
         add_product_model_properties(&nextProperties, deviceName->second);
+    }
+    auto supportedAbis = requestedValues.find("supportedAbis");
+    if (supportedAbis != requestedValues.end()) {
+        size_t firstSeparator = supportedAbis->second.find(',');
+        std::string firstAbi = supportedAbis->second.substr(0, firstSeparator);
+        if (!firstAbi.empty()) nextProperties["ro.product.cpu.abi"] = firstAbi;
+        if (firstSeparator != std::string::npos) {
+            size_t secondStart = firstSeparator + 1;
+            size_t secondSeparator = supportedAbis->second.find(',', secondStart);
+            std::string secondAbi = supportedAbis->second.substr(secondStart,
+                    secondSeparator == std::string::npos ? std::string::npos
+                                                        : secondSeparator - secondStart);
+            nextProperties["ro.product.cpu.abi2"] = secondAbi;
+        } else {
+            nextProperties["ro.product.cpu.abi2"] = "";
+        }
+    }
+    if (sdkIntFull != requestedValues.end()) {
+        nextProperties["ro.build.version.sdk_minor"] = std::to_string(sdkIntFullValue % 100000);
+    }
+    auto serial = requestedValues.find("serial");
+    if (serial != requestedValues.end()) {
+        nextProperties["ro.boot.serialno"] = serial->second;
+    }
+    for (const auto &entry : explicitProductPartitionOverrides) {
+        nextProperties[entry.first] = entry.second;
     }
 
     jclass buildClass = env->FindClass("android/os/Build");
@@ -786,29 +1002,85 @@ Java_top_niunaijun_blackbox_core_NativeCore_setBuildPropsNative(
     for (const auto &entry : requestedValues) {
         const char *fieldName = build_field_for_build_prop(entry.first.c_str());
         if (fieldName != nullptr && entry.first != "deviceName") {
-            success = set_build_string_field(env, buildClass, fieldName, entry.second.c_str()) && success;
+            bool optionalField = entry.first == "sku" || entry.first == "odmSku"
+                    || entry.first == "socManufacturer" || entry.first == "socModel"
+                    || entry.first == "strongboxManufacturer" || entry.first == "strongboxModel";
+            success = set_build_string_field(env, buildClass, fieldName, entry.second.c_str(),
+                    !optionalField) && success;
         }
     }
-    auto release = requestedValues.find("release");
-    if (release != requestedValues.end()) {
-        jclass versionClass = env->FindClass("android/os/Build$VERSION");
-        if (versionClass == nullptr || env->ExceptionCheck()) {
-            if (env->ExceptionCheck()) env->ExceptionClear();
-            success = false;
-        } else {
-            success = set_version_string_field(env, versionClass, "RELEASE", release->second.c_str()) && success;
-            env->DeleteLocalRef(versionClass);
+    const char *stringArrayFields[] = {
+            "supportedAbis", "SUPPORTED_ABIS",
+            "supported32BitAbis", "SUPPORTED_32_BIT_ABIS",
+            "supported64BitAbis", "SUPPORTED_64_BIT_ABIS"
+    };
+    for (int index = 0; index < 6; index += 2) {
+        auto entry = requestedValues.find(stringArrayFields[index]);
+        if (entry == requestedValues.end()) continue;
+        success = set_build_string_array_field(env, buildClass, stringArrayFields[index + 1],
+                entry->second) && success;
+        size_t separator = entry->second.find(',');
+        std::string first = entry->second.substr(0, separator);
+        std::string second;
+        if (separator != std::string::npos) {
+            size_t secondStart = separator + 1;
+            size_t secondEnd = entry->second.find(',', secondStart);
+            second = entry->second.substr(secondStart,
+                    secondEnd == std::string::npos ? std::string::npos : secondEnd - secondStart);
+        }
+        if (index == 0 && !first.empty()) {
+            success = set_build_string_field(env, buildClass, "CPU_ABI", first.c_str(), false) && success;
+            success = set_build_string_field(env, buildClass, "CPU_ABI2", second.c_str(), false) && success;
         }
     }
-    if (sdkInt != requestedValues.end()) {
-        jclass versionClass = env->FindClass("android/os/Build$VERSION");
-        if (versionClass == nullptr || env->ExceptionCheck()) {
-            if (env->ExceptionCheck()) env->ExceptionClear();
-            success = false;
-        } else {
+    jclass versionClass = env->FindClass("android/os/Build$VERSION");
+    if (versionClass == nullptr || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        success = false;
+    } else {
+        auto setVersionString = [&requestedValues, &success, env, versionClass](
+                const char *key, const char *field, bool required) {
+            auto entry = requestedValues.find(key);
+            if (entry != requestedValues.end()) {
+                success = set_version_string_field(env, versionClass, field,
+                        entry->second.c_str(), required) && success;
+            }
+        };
+        setVersionString("release", "RELEASE", true);
+        setVersionString("baseOs", "BASE_OS", false);
+        setVersionString("codename", "CODENAME", true);
+        setVersionString("incremental", "INCREMENTAL", true);
+        setVersionString("securityPatch", "SECURITY_PATCH", false);
+        setVersionString("releaseOrCodename", "RELEASE_OR_CODENAME", false);
+        setVersionString("releaseOrPreviewDisplay", "RELEASE_OR_PREVIEW_DISPLAY", false);
+        if (sdkInt != requestedValues.end()) {
             success = set_version_int_field(env, versionClass, "SDK_INT", sdkIntValue) && success;
-            env->DeleteLocalRef(versionClass);
+            jstring sdkValue = env->NewStringUTF(sdkInt->second.c_str());
+            jfieldID sdkField = env->GetStaticFieldID(versionClass, "SDK", "Ljava/lang/String;");
+            if (sdkValue == nullptr || sdkField == nullptr || env->ExceptionCheck()) {
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                success = false;
+            } else {
+                env->SetStaticObjectField(versionClass, sdkField, sdkValue);
+                if (env->ExceptionCheck()) { env->ExceptionClear(); success = false; }
+            }
+            if (sdkValue != nullptr) env->DeleteLocalRef(sdkValue);
         }
+        auto previewSdkInt = requestedValues.find("previewSdkInt");
+        if (previewSdkInt != requestedValues.end()) {
+            success = set_version_int_field(env, versionClass, "PREVIEW_SDK_INT",
+                    previewSdkIntValue) && success;
+        }
+        auto mediaPerformanceClass = requestedValues.find("mediaPerformanceClass");
+        if (mediaPerformanceClass != requestedValues.end()) {
+            success = set_version_int_field(env, versionClass, "MEDIA_PERFORMANCE_CLASS",
+                    mediaPerformanceClassValue, false) && success;
+        }
+        if (sdkIntFull != requestedValues.end()) {
+            success = set_version_int_field(env, versionClass, "SDK_INT_FULL",
+                    sdkIntFullValue, false) && success;
+        }
+        env->DeleteLocalRef(versionClass);
     }
     if (model == requestedValues.end() && deviceName != requestedValues.end()) {
         success = set_build_string_field(env, buildClass, "MODEL", deviceName->second.c_str()) && success;
@@ -831,6 +1103,33 @@ Java_top_niunaijun_blackbox_core_NativeCore_setBuildPropsNative(
                     success = false;
                 }
             }
+        }
+    }
+    auto osVersion = requestedValues.find("osVersion");
+    if (osVersion != requestedValues.end()) {
+        jclass systemClass = env->FindClass("java/lang/System");
+        if (systemClass == nullptr || env->ExceptionCheck()) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            success = false;
+        } else {
+            jmethodID setProperty = env->GetStaticMethodID(systemClass, "setProperty",
+                    "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+            jstring key = env->NewStringUTF("os.version");
+            jstring value = env->NewStringUTF(osVersion->second.c_str());
+            if (setProperty == nullptr || key == nullptr || value == nullptr || env->ExceptionCheck()) {
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                success = false;
+            } else {
+                jobject previousValue = env->CallStaticObjectMethod(systemClass, setProperty, key, value);
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                    success = false;
+                }
+                if (previousValue != nullptr) env->DeleteLocalRef(previousValue);
+            }
+            if (key != nullptr) env->DeleteLocalRef(key);
+            if (value != nullptr) env->DeleteLocalRef(value);
+            env->DeleteLocalRef(systemClass);
         }
     }
     env->DeleteLocalRef(buildClass);

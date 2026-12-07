@@ -10,6 +10,7 @@ import android.location.LocationManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
@@ -25,6 +26,7 @@ import com.clony.signalcheck.fixture.BatterySimulationSession;
 import java.lang.reflect.Method;
 import java.text.DateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -36,15 +38,14 @@ import java.util.function.Supplier;
 public class SignalCheckActivity extends Activity implements LocationListener {
     // Android's legacy radio technology value for LTE carrier aggregation.
     private static final int NETWORK_TYPE_LTE_CA_VALUE = 19;
-    private static final String[] DEVICE_MODEL_PROPERTIES = {
-            "ro.product.model",
-            "ro.product.system.model",
-            "ro.product.vendor.model",
-            "ro.product.odm.model",
-            "ro.product.product.model",
-            "ro.product.system_ext.model",
-            "ro.product.bootimage.model"
+    private static final String[] PRODUCT_PARTITIONS = {
+            "system", "system_ext", "product", "vendor", "odm", "bootimage",
+            "system_dlkm", "vendor_dlkm", "odm_dlkm"
     };
+    private static final String[] PRODUCT_IDENTITY_FIELDS = {
+            "manufacturer", "brand", "device", "model", "name"
+    };
+    private static final String[] DEVICE_MODEL_PROPERTIES = buildDevicePropertyList();
     private TextView telephony;
     private TextView timeZone;
     private TextView gps;
@@ -194,24 +195,100 @@ public class SignalCheckActivity extends Activity implements LocationListener {
         Map<String, String> properties = readSystemProperties();
         String primaryModel = firstAvailable(
                 properties.get("ro.product.model"), Build.MODEL,
-                properties.get("ro.product.system.model"), properties.get("ro.product.vendor.model"),
-                properties.get("ro.product.odm.model"), properties.get("ro.product.product.model"),
-                properties.get("ro.product.system_ext.model"), properties.get("ro.product.bootimage.model"));
+                properties.get("ro.product.system.model"), properties.get("ro.product.vendor.model"));
         StringBuilder report = new StringBuilder("Detected model: ").append(primaryModel);
+        appendDeviceSource(report, "Settings.Secure.ANDROID_ID",
+                Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID));
         appendDeviceSource(report, "Build.MODEL", Build.MODEL);
-        appendDeviceSource(report, "ro.product.model", properties.get("ro.product.model"));
-        appendDeviceSource(report, "ro.product.system.model", properties.get("ro.product.system.model"));
-        appendDeviceSource(report, "ro.product.vendor.model", properties.get("ro.product.vendor.model"));
-        appendDeviceSource(report, "ro.product.odm.model", properties.get("ro.product.odm.model"));
-        appendDeviceSource(report, "ro.product.product.model", properties.get("ro.product.product.model"));
-        appendDeviceSource(report, "ro.product.system_ext.model", properties.get("ro.product.system_ext.model"));
-        appendDeviceSource(report, "ro.product.bootimage.model", properties.get("ro.product.bootimage.model"));
         appendDeviceSource(report, "Build.MANUFACTURER", Build.MANUFACTURER);
         appendDeviceSource(report, "Build.BRAND", Build.BRAND);
         appendDeviceSource(report, "Build.DEVICE", Build.DEVICE);
         appendDeviceSource(report, "Build.PRODUCT", Build.PRODUCT);
+        appendDeviceSource(report, "Build.FINGERPRINT", Build.FINGERPRINT);
+        appendDeviceSource(report, "Build.HOST", Build.HOST);
+        appendDeviceSource(report, "Build.TIME", String.valueOf(Build.TIME));
+        appendDeviceSource(report, "Build.BOARD", Build.BOARD);
         appendDeviceSource(report, "Build.HARDWARE", Build.HARDWARE);
+        appendDeviceSource(report, "Build.BOOTLOADER", Build.BOOTLOADER);
+        appendDeviceSource(report, "Build.ID", Build.ID);
+        appendDeviceSource(report, "Build.DISPLAY", Build.DISPLAY);
+        appendDeviceSource(report, "Build.TAGS", Build.TAGS);
+        appendDeviceSource(report, "Build.TYPE", Build.TYPE);
+        appendDeviceSource(report, "Build.USER", Build.USER);
+        appendDeviceSource(report, "Build.SKU", Build.SKU);
+        appendDeviceSource(report, "Build.ODM_SKU", Build.ODM_SKU);
+        appendDeviceSource(report, "Build.SOC_MANUFACTURER", Build.SOC_MANUFACTURER);
+        appendDeviceSource(report, "Build.SOC_MODEL", Build.SOC_MODEL);
+        appendDeviceSource(report, "Build.SUPPORTED_ABIS", Arrays.toString(Build.SUPPORTED_ABIS));
+        appendDeviceSource(report, "Build.SUPPORTED_32_BIT_ABIS", Arrays.toString(Build.SUPPORTED_32_BIT_ABIS));
+        appendDeviceSource(report, "Build.SUPPORTED_64_BIT_ABIS", Arrays.toString(Build.SUPPORTED_64_BIT_ABIS));
+        appendDeviceSource(report, "Build.CPU_ABI", Build.CPU_ABI);
+        appendDeviceSource(report, "Build.CPU_ABI2", Build.CPU_ABI2);
+        appendDeviceSource(report, "Build.SERIAL", Build.SERIAL);
+        appendDeviceSource(report, "Build.getSerial()", Build.VERSION.SDK_INT >= 26
+                ? read(Build::getSerial) : "(not available on this Android version)");
+        appendDeviceSource(report, "Build.getRadioVersion()", Build.getRadioVersion());
+        appendDeviceSource(report, "System.getProperty(os.version)", System.getProperty("os.version"));
+        appendDeviceSource(report, "Build.VERSION.SDK", Build.VERSION.SDK);
+        appendDeviceSource(report, "Build.VERSION.SDK_INT", String.valueOf(Build.VERSION.SDK_INT));
+        appendDeviceSource(report, "Build.VERSION.SDK_INT_FULL", readStaticBuildField(
+                Build.VERSION.class, "SDK_INT_FULL"));
+        appendDeviceSource(report, "Build.VERSION.RELEASE", Build.VERSION.RELEASE);
+        appendDeviceSource(report, "Build.VERSION.BASE_OS", Build.VERSION.BASE_OS);
+        appendDeviceSource(report, "Build.VERSION.CODENAME", Build.VERSION.CODENAME);
+        appendDeviceSource(report, "Build.VERSION.INCREMENTAL", Build.VERSION.INCREMENTAL);
+        appendDeviceSource(report, "Build.VERSION.PREVIEW_SDK_INT", String.valueOf(Build.VERSION.PREVIEW_SDK_INT));
+        appendDeviceSource(report, "Build.VERSION.SECURITY_PATCH", Build.VERSION.SECURITY_PATCH);
+        appendDeviceSource(report, "Build.VERSION.MEDIA_PERFORMANCE_CLASS",
+                String.valueOf(Build.VERSION.MEDIA_PERFORMANCE_CLASS));
+        appendDeviceSource(report, "Build.VERSION.RELEASE_OR_CODENAME", Build.VERSION.RELEASE_OR_CODENAME);
+        appendDeviceSource(report, "Build.VERSION.RELEASE_OR_PREVIEW_DISPLAY",
+                Build.VERSION.RELEASE_OR_PREVIEW_DISPLAY);
+        appendDeviceSource(report, "Build.STRONGBOX_MANUFACTURER", readStaticBuildField(Build.class,
+                "STRONGBOX_MANUFACTURER"));
+        appendDeviceSource(report, "Build.STRONGBOX_MODEL", readStaticBuildField(Build.class,
+                "STRONGBOX_MODEL"));
+        TelephonyManager manager = getSystemService(TelephonyManager.class);
+        if (manager != null && Build.VERSION.SDK_INT >= 26) {
+            appendDeviceSource(report, "TelephonyManager.getImei()", read(manager::getImei));
+            appendDeviceSource(report, "TelephonyManager.getMeid()", read(manager::getMeid));
+        }
+        report.append("\n\nSystem properties");
+        for (String property : DEVICE_MODEL_PROPERTIES) {
+            appendDeviceSource(report, property, properties.get(property));
+        }
         return report.toString();
+    }
+
+    private static String[] buildDevicePropertyList() {
+        ArrayList<String> keys = new ArrayList<>();
+        for (String field : PRODUCT_IDENTITY_FIELDS) keys.add("ro.product." + field);
+        keys.addAll(Arrays.asList("ro.product.marketname", "ro.product.board", "ro.board.platform",
+                "ro.hardware", "ro.boot.hardware", "ro.hardware.egl", "ro.hardware.vulkan",
+                "ro.hardware.gralloc", "ro.bootloader", "ro.soc.manufacturer", "ro.soc.model",
+                "ro.vendor.soc.manufacturer", "ro.vendor.soc.model", "ro.boot.hardware.sku",
+                "ro.boot.product.hardware.sku", "ro.product.cpu.abi", "ro.product.cpu.abi2",
+                "ro.product.cpu.abilist", "ro.product.cpu.abilist32", "ro.product.cpu.abilist64",
+                "ro.serialno", "ro.boot.serialno", "ro.strongbox.manufacturer",
+                "ro.strongbox.model", "gsm.version.baseband", "ro.build.fingerprint", "ro.build.id",
+                "ro.build.display.id", "ro.build.tags", "ro.build.type", "ro.build.user", "ro.build.host",
+                "ro.build.date.utc", "ro.build.version.release", "ro.build.version.sdk",
+                "ro.build.version.sdk_minor", "ro.build.version.base_os", "ro.build.version.codename",
+                "ro.build.version.incremental", "ro.build.version.preview_sdk",
+                "ro.build.version.security_patch", "ro.build.version.release_or_codename",
+                "ro.build.version.release_or_preview_display", "ro.odm.build.media_performance_class"));
+        for (String partition : PRODUCT_PARTITIONS) {
+            for (String field : PRODUCT_IDENTITY_FIELDS) {
+                keys.add("ro.product." + partition + "." + field);
+            }
+            for (String field : new String[] {"fingerprint", "id", "display.id", "tags", "type", "user",
+                    "version.incremental", "version.release", "version.release_or_codename", "version.sdk",
+                    "version.base_os", "version.codename", "version.preview_sdk", "version.security_patch",
+                    "version.release_or_preview_display"}) {
+                keys.add("ro." + partition + ".build." + field);
+            }
+        }
+        return keys.toArray(new String[0]);
     }
 
     private static Map<String, String> readSystemProperties() {
@@ -239,6 +316,15 @@ public class SignalCheckActivity extends Activity implements LocationListener {
 
     private static void appendDeviceSource(StringBuilder report, String source, String value) {
         report.append('\n').append(source).append(": ").append(firstAvailable(value));
+    }
+
+    private static String readStaticBuildField(Class<?> owner, String name) {
+        try {
+            Object value = owner.getField(name).get(null);
+            return value == null ? "" : value.toString();
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return "";
+        }
     }
 
     private void requestMissingTelephonyPermissions() {

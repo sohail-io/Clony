@@ -146,6 +146,15 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         ActivityManagerCompat.setActivityOrientation(activity, info.screenOrientation);
     }
 
+    private static void prepareGuestClassLoader(Activity activity, Bundle state) {
+        if (activity == null) return;
+        ClassLoader guestClassLoader = activity.getClassLoader();
+        if (guestClassLoader == null) return;
+        Intent intent = activity.getIntent();
+        if (intent != null) intent.setExtrasClassLoader(guestClassLoader);
+        if (state != null) state.setClassLoader(guestClassLoader);
+    }
+
     @Override
     public Application newApplication(ClassLoader cl, String className, Context context) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         ContextCompat.fix(context);
@@ -155,6 +164,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle, PersistableBundle persistentState) {
+        prepareGuestClassLoader(activity, icicle);
         checkActivity(activity);
         super.callActivityOnCreate(activity, icicle, persistentState);
         if ("com.instagram.android".equals(activity.getPackageName())) {
@@ -165,6 +175,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
+        prepareGuestClassLoader(activity, icicle);
         checkActivity(activity);
         super.callActivityOnCreate(activity, icicle);
         if ("com.instagram.android".equals(activity.getPackageName())) {
@@ -199,6 +210,27 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         checkHCallback();
         super.callApplicationOnCreate(app);
         PackedLayoutResources.installForApplication(app);
+    }
+
+    @Override
+    public void callActivityOnRestoreInstanceState(Activity activity, Bundle savedInstanceState) {
+        prepareGuestClassLoader(activity, savedInstanceState);
+        super.callActivityOnRestoreInstanceState(activity, savedInstanceState);
+    }
+
+    @Override
+    public void callActivityOnRestoreInstanceState(Activity activity, Bundle savedInstanceState,
+                                                    PersistableBundle persistentState) {
+        prepareGuestClassLoader(activity, savedInstanceState);
+        super.callActivityOnRestoreInstanceState(activity, savedInstanceState, persistentState);
+    }
+
+    @Override
+    public void callActivityOnNewIntent(Activity activity, Intent intent) {
+        if (activity != null && intent != null && activity.getClassLoader() != null) {
+            intent.setExtrasClassLoader(activity.getClassLoader());
+        }
+        super.callActivityOnNewIntent(activity, intent);
     }
 
     public Activity newActivity(ClassLoader cl, String className, Intent intent) throws InstantiationException, IllegalAccessException, ClassNotFoundException {

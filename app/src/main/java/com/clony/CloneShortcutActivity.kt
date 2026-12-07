@@ -21,7 +21,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.niunaijun.blackbox.BlackBoxCore
-import top.niunaijun.blackbox.core.CloneNetworkIdentityStore
 
 private const val SHORTCUT_TRACE_TAG = "ClonyTrace"
 private const val REQUEST_CODE_CAMERA_PERMISSION = 1003
@@ -238,21 +237,18 @@ class CloneShortcutActivity : ComponentActivity() {
     private fun startCloneLaunch(packageName: String, userId: Int) {
         lifecycleScope.launch {
             try {
-                val location = withContext(Dispatchers.IO) {
-                    val identity = CloneNetworkIdentityStore.read(this@CloneShortcutActivity, packageName, userId)
-                    val previous = CloneSpoofLocationStore.read(this@CloneShortcutActivity, packageName, userId)
-                    val resolved = CloneSpoofLocationStore.resolveForIdentity(identity, previous)
+                withContext(Dispatchers.IO) {
+                    val disabledLocation = CloneSpoofLocationSettings()
                     if (!CloneSpoofLocationStore.write(
-                            this@CloneShortcutActivity, packageName, userId, resolved
+                            this@CloneShortcutActivity, packageName, userId, disabledLocation
                         )
                     ) {
-                        error("Couldn't prepare this copy's mock location.")
+                        error("Couldn't reset this copy's virtual location override.")
                     }
-                    CloneSpoofLocationStore.apply(packageName, userId, resolved)
-                    resolved
+                    CloneSpoofLocationStore.disableVirtualOverride(packageName, userId)
                 }
                 traceShortcut(
-                    "location_mock_ready enabled=${location.enabled} coordinates_available=${location.hasValidCoordinates}",
+                    "location_mock_ready mode=device_provider coordinates_logged=false",
                     packageName,
                     userId
                 )

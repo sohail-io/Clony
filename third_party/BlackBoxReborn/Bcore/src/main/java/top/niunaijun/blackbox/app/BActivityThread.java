@@ -89,6 +89,7 @@ import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 
 import top.niunaijun.blackbox.fake.hook.HookManager;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
+import top.niunaijun.blackbox.fake.service.VirtualDeviceIdentity;
 import top.niunaijun.blackbox.utils.Reflector;
 import top.niunaijun.blackbox.utils.SafeContextWrapper;
 import top.niunaijun.blackbox.utils.GlobalContextWrapper;
@@ -578,9 +579,16 @@ public class BActivityThread extends IBActivityThread.Stub {
                 && !NativeCore.setDeviceModel(deviceModel)) {
             Slog.w(TAG, "Could not apply the virtual device model for " + packageName);
         }
-        boolean buildPropsApplied = NativeCore.applyBuildProps(
-                CloneBuildPropsStore.propertyNames(),
-                CloneBuildPropsStore.read(BlackBoxCore.getContext(), packageName, getUserId()));
+        String[] buildPropNames = CloneBuildPropsStore.propertyNames();
+        String[] buildPropValues = CloneBuildPropsStore.read(
+                BlackBoxCore.getContext(), packageName, getUserId());
+        int serialIndex = Arrays.asList(buildPropNames).indexOf("serial");
+        if (serialIndex >= 0 && serialIndex < buildPropValues.length
+                && (buildPropValues[serialIndex] == null || buildPropValues[serialIndex].isEmpty())) {
+            buildPropValues[serialIndex] = VirtualDeviceIdentity.getSerial(
+                    BlackBoxCore.getContext(), packageName, getUserId());
+        }
+        boolean buildPropsApplied = NativeCore.applyBuildProps(buildPropNames, buildPropValues);
         if (!buildPropsApplied) {
             Slog.w(TAG, "Could not apply virtual build properties for " + packageName);
         }

@@ -55,6 +55,12 @@ public final class VirtualDeviceIdentity {
         return getOrCreateAndroidId(context, packageName, userId, false, true);
     }
 
+    /** Returns a stable clone-scoped serial number, unless Build Props supplies one. */
+    public static String getSerial(Context context, String packageName, int userId) {
+        byte[] digest = derive(context, packageName, userId, "serial");
+        return digest == null ? null : toHex(digest, 6).toUpperCase(java.util.Locale.ROOT);
+    }
+
     /** Creates a fresh random Android ID at clone creation, replacing any stale value. */
     public static String createAndroidId(Context context, String packageName, int userId) {
         return getOrCreateAndroidId(context, packageName, userId, true, false);
