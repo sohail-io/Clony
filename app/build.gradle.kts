@@ -16,7 +16,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.tikviral"
+        applicationId = rootProject.extra["hostApplicationId"] as String
         minSdk = 24
         // The clone runtime and engine must both be available for each advertised ABI.
         ndk.abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a"))

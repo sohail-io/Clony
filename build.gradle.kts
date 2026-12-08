@@ -13,6 +13,8 @@ plugins {
 // Shared values consumed by the vendored BlackBox library's Groovy build script.
 extra["compileSdkVersion"] = 37
 extra["minSdk"] = 24
+// Keep the embedded NekoBox runtime's process and provider identity aligned with :app.
+extra["hostApplicationId"] = "com.tikviral"
 
 abstract class ExportDesktopApk : DefaultTask() {
     @get:InputDirectory

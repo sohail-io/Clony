@@ -633,11 +633,11 @@ fun NekoBoxTabScreen(modifier: Modifier = Modifier) {
                         isError = dialogError != null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                         label = { Text("Proxy address") },
-                        placeholder = { Text("host:port:username:password") },
+                        placeholder = { Text("host:port or host:port:username:password") },
                         enabled = !isSaving
                     )
                     Text(
-                        "Use host:port:username:password. Wrap IPv6 hosts in brackets.",
+                        "Use host:port for a proxy without login, or host:port:username:password. Wrap IPv6 hosts in brackets.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -731,32 +731,37 @@ private fun normalizeProxyHost(host: String): String =
 
 private fun parseProxyAddress(input: String): ProxyEndpoint {
     val value = input.trim()
-    require(value.isNotEmpty()) { "Enter host:port:username:password." }
+    require(value.isNotEmpty()) { "Enter host:port, with optional :username:password." }
 
     val host: String
     val parts: List<String>
     if (value.startsWith("[")) {
         val closingBracket = value.indexOf(']')
         require(closingBracket > 1 && value.getOrNull(closingBracket + 1) == ':') {
-            "For IPv6, use [address]:port:username:password."
+            "For IPv6, use [address]:port, with optional :username:password."
         }
         host = value.substring(1, closingBracket)
         parts = value.substring(closingBracket + 2).split(':', limit = 3)
     } else {
         val fields = value.split(':', limit = 4)
-        require(fields.size == 4) { "Use host:port:username:password." }
+        require(fields.size == 2 || fields.size == 4) {
+            "Use host:port, or host:port:username:password."
+        }
         host = fields[0].trim()
         parts = fields.drop(1)
     }
 
     require(host.isNotBlank()) { "Proxy host is required." }
-    require(parts.size == 3) { "Use host:port:username:password." }
+    require(parts.size == 1 || parts.size == 3) {
+        "Use host:port, or host:port:username:password."
+    }
     val port = parts[0].trim().toIntOrNull()
         ?: throw IllegalArgumentException("Port must be between 1 and 65535.")
     require(port in 1..65535) { "Port must be between 1 and 65535." }
-    val username = parts[1].trim()
-    val password = parts[2]
-    require(username.isNotBlank()) { "Username is required." }
-    require(password.isNotBlank()) { "Password is required." }
+    val username = parts.getOrNull(1)?.trim().orEmpty()
+    val password = parts.getOrNull(2).orEmpty()
+    require(username.isBlank() == password.isBlank()) {
+        "Enter both username and password, or leave both blank."
+    }
     return ProxyEndpoint(host, port, username, password)
 }
