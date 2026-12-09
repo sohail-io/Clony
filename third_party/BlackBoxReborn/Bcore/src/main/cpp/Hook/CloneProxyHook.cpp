@@ -25,6 +25,7 @@
 #include <chrono>
 #include <thread>
 #include <unistd.h>
+#include <sys/syscall.h>
 
 static CloneProxy::Config settings;
 static int (*realConnect)(int,const sockaddr*,socklen_t)=nullptr;
@@ -41,6 +42,9 @@ static ssize_t (*realRecvMsg)(int,msghdr*,int)=nullptr;
 static int (*realSendMmsg)(int,mmsghdr*,unsigned int,int)=nullptr;
 static int (*realRecvMmsg)(int,mmsghdr*,unsigned int,int,timespec*)=nullptr;
 static bool configured=false;
+static bool proxyHooksInstalled=false;
+static bool proxyHooksPending=false;
+static bool proxyRemoteDnsEnabled=false;
 static bool socksTcpOnly=false;
 static std::mutex configLock;
 static std::string proxyEndpointName;
@@ -885,7 +889,23 @@ static int proxyConnect(int fd,const sockaddr* address,socklen_t length){
   if(wasProxied)return 0;
   return realConnect(fd,address,length);
  }
- if(!address||(address->sa_family!=AF_INET&&address->sa_family!=AF_INET6))return realConnect(fd,address,length);
+ if(!address)return realConnect(fd,address,length);
+ if(address->sa_family!=AF_INET&&address->sa_family!=AF_INET6){
+  // Android 15 Conscrypt opens a local AF_UNIX entropy socket while creating
+  // SecureRandom. Bypass the hooked libc trampoline for local IPC so this
+  // connection cannot be mistaken for proxy traffic or routed through a stale
+  // Dobby original pointer. Internet sockets continue through the proxy path.
+  if(address->sa_family==AF_UNIX){
+   int result=static_cast<int>(syscall(__NR_connect,fd,address,length));
+   int error=result<0?errno:0;
+   __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
+                       "event=local_socket_connect result=%s family=AF_UNIX fd=%d address_length=%u errno=%d",
+                       result==0?"success":"failure",fd,(unsigned)length,error);
+   if(result<0)errno=error;
+   return result;
+  }
+  return realConnect(fd,address,length);
+ }
  if((address->sa_family==AF_INET&&length<sizeof(sockaddr_in))||(address->sa_family==AF_INET6&&length<sizeof(sockaddr_in6))){errno=EINVAL;return -1;}
  if(loopbackAddress(address))return realConnect(fd,address,length);
  int type=socketType(fd);
@@ -966,7 +986,7 @@ static jboolean proxyConfigureFailure(const char* stage,int error,
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,jint type,jstring host,jint port,jbyteArray user,jbyteArray password,jboolean udpRelayEnabled,jboolean remoteDnsEnabled){
+Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,jint type,jstring host,jint port,jbyteArray user,jbyteArray password,jboolean udpRelayEnabled,jboolean remoteDnsEnabled,jboolean deferHookInstall){
  std::lock_guard<std::mutex> lock(configLock);
  const auto started=std::chrono::steady_clock::now();
  __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
@@ -1002,16 +1022,28 @@ Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,ji
  __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
                      "event=proxy_configure_stage result=success stage=proxy_endpoint_dns elapsed_ms=%lld",
                      elapsedMilliseconds(dnsStarted));
+ proxyRemoteDnsEnabled=remoteDnsEnabled==JNI_TRUE;
+ if(deferHookInstall==JNI_TRUE){
+  configured=true;proxyHooksPending=true;
+  __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
+                      "event=proxy_configure result=success stage=hooks_deferred transport=%s remote_dns=%s endpoint_or_credentials_logged=false",
+                      socksTcpOnly ? "socks5_tcp" : "socks5_tcp_udp",
+                      proxyRemoteDnsEnabled ? "socks5_domain" : "system_resolver");
+  return JNI_TRUE;
+ }
  void* connectAddress=dlsym(RTLD_DEFAULT,"connect");
  if(!connectAddress)return proxyConfigureFailure("resolve_connect_symbol",ENOENT,started);
  if(DobbyHook(connectAddress,(void*)proxyConnect,(void**)&realConnect)!=0)return proxyConfigureFailure("hook_connect",EIO,started);
+ __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
+                     "event=connect_hook_installed target=%p replacement=%p original_trampoline=%p",
+                     connectAddress,(void*)proxyConnect,(void*)realConnect);
  void* socketAddress=dlsym(RTLD_DEFAULT,"socket");
  if(!socketAddress)return proxyConfigureFailure("resolve_socket_symbol",ENOENT,started);
  if(DobbyHook(socketAddress,(void*)proxySocket,(void**)&realSocket)!=0)return proxyConfigureFailure("hook_socket",EIO,started);
  // HTTP CONNECT only changes TCP connection setup. Leave send/close and all
  // UDP entry points untouched so local framework IPC never enters proxy hooks.
  if(type==2){
-  configured=true;
+  configured=true;proxyHooksInstalled=true;
   __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
                       "event=proxy_configure result=success stage=complete transport=http_connect_tcp udp_hooks=disabled elapsed_ms=%lld endpoint_or_credentials_logged=false",
                       elapsedMilliseconds(started));
@@ -1044,12 +1076,79 @@ Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,ji
   if(DobbyHook(getAddrInfoAddress,(void*)proxyGetAddrInfo,(void**)&realGetAddrInfo)!=0)
    return proxyConfigureFailure("hook_getaddrinfo",EIO,started);
  }
- configured=true;
+ configured=true;proxyHooksInstalled=true;
  __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
                      "event=proxy_configure result=success stage=complete transport=%s remote_dns=%s elapsed_ms=%lld endpoint_or_credentials_logged=false",
                      socksTcpOnly ? "socks5_tcp" : "socks5_tcp_udp",
                      remoteDnsEnabled ? "socks5_domain" : "system_resolver",
                      elapsedMilliseconds(started));
+ return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_top_niunaijun_blackbox_core_NativeCore_activateDeferredProxyHooks(JNIEnv*,jclass){
+ std::lock_guard<std::mutex> lock(configLock);
+ if(!proxyHooksPending)return JNI_TRUE;
+ if(proxyHooksInstalled){proxyHooksPending=false;return JNI_TRUE;}
+ const auto started=std::chrono::steady_clock::now();
+ void* connectAddress=dlsym(RTLD_DEFAULT,"connect");
+ if(!connectAddress)return proxyConfigureFailure("resolve_connect_symbol",ENOENT,started);
+ if(DobbyHook(connectAddress,(void*)proxyConnect,(void**)&realConnect)!=0)
+  return proxyConfigureFailure("hook_connect",EIO,started);
+ __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
+                     "event=connect_hook_installed target=%p replacement=%p original_trampoline=%p stage=after_application_attach",
+                     connectAddress,(void*)proxyConnect,(void*)realConnect);
+ void* socketAddress=dlsym(RTLD_DEFAULT,"socket");
+ if(!socketAddress)return proxyConfigureFailure("resolve_socket_symbol",ENOENT,started);
+ if(DobbyHook(socketAddress,(void*)proxySocket,(void**)&realSocket)!=0)
+  return proxyConfigureFailure("hook_socket",EIO,started);
+ if(settings.type!=2&&!socksTcpOnly){
+  void* closeAddress=dlsym(RTLD_DEFAULT,"close");void* sendAddress=dlsym(RTLD_DEFAULT,"send");
+  void* sendTo=dlsym(RTLD_DEFAULT,"sendto");void* sendMsg=dlsym(RTLD_DEFAULT,"sendmsg");
+  void* sendMmsg=dlsym(RTLD_DEFAULT,"sendmmsg");
+  if(!closeAddress||!sendAddress||!sendTo||!sendMsg||!sendMmsg)
+   return proxyConfigureFailure("resolve_udp_send_symbols",ENOENT,started);
+  if(DobbyHook(closeAddress,(void*)proxyClose,(void**)&realClose)!=0)
+   return proxyConfigureFailure("hook_close",EIO,started);
+  if(DobbyHook(sendAddress,(void*)proxySend,(void**)&realSend)!=0)
+   return proxyConfigureFailure("hook_send",EIO,started);
+  void* recvAddress=dlsym(RTLD_DEFAULT,"recv");void* recvFrom=dlsym(RTLD_DEFAULT,"recvfrom");
+  void* recvMsg=dlsym(RTLD_DEFAULT,"recvmsg");void* recvMmsg=dlsym(RTLD_DEFAULT,"recvmmsg");
+  if(!recvAddress||!recvFrom||!recvMsg||!recvMmsg)
+   return proxyConfigureFailure("resolve_udp_receive_symbols",ENOENT,started);
+  if(DobbyHook(recvAddress,(void*)proxyRecv,(void**)&realRecv)!=0)
+   return proxyConfigureFailure("hook_recv",EIO,started);
+  if(DobbyHook(sendTo,(void*)proxySendTo,(void**)&realSendTo)!=0)
+   return proxyConfigureFailure("hook_sendto",EIO,started);
+  if(DobbyHook(recvFrom,(void*)proxyRecvFrom,(void**)&realRecvFrom)!=0)
+   return proxyConfigureFailure("hook_recvfrom",EIO,started);
+  if(DobbyHook(sendMsg,(void*)proxySendMsg,(void**)&realSendMsg)!=0)
+   return proxyConfigureFailure("hook_sendmsg",EIO,started);
+  if(DobbyHook(recvMsg,(void*)proxyRecvMsg,(void**)&realRecvMsg)!=0)
+   return proxyConfigureFailure("hook_recvmsg",EIO,started);
+  if(DobbyHook(sendMmsg,(void*)proxySendMmsg,(void**)&realSendMmsg)!=0)
+   return proxyConfigureFailure("hook_sendmmsg",EIO,started);
+  if(DobbyHook(recvMmsg,(void*)proxyRecvMmsg,(void**)&realRecvMmsg)!=0)
+   return proxyConfigureFailure("hook_recvmmsg",EIO,started);
+ }
+ if(proxyRemoteDnsEnabled){
+  void* androidGetAddrInfoAddress=dlsym(RTLD_DEFAULT,"android_getaddrinfofornet");
+  void* getAddrInfoAddress=dlsym(RTLD_DEFAULT,"getaddrinfo");
+  if(!androidGetAddrInfoAddress||!getAddrInfoAddress)
+   return proxyConfigureFailure("resolve_dns_symbols",ENOENT,started);
+  if(DobbyHook(androidGetAddrInfoAddress,(void*)proxyAndroidGetAddrInfoForNet,
+               (void**)&realAndroidGetAddrInfoForNet)!=0)
+   return proxyConfigureFailure("hook_android_getaddrinfo",EIO,started);
+  if(DobbyHook(getAddrInfoAddress,(void*)proxyGetAddrInfo,
+               (void**)&realGetAddrInfo)!=0)
+   return proxyConfigureFailure("hook_getaddrinfo",EIO,started);
+ }
+ proxyHooksInstalled=true;proxyHooksPending=false;
+ __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
+                     "event=deferred_proxy_hooks_activated result=success stage=after_application_attach transport=%s remote_dns=%s",
+                     settings.type==2 ? "http_connect_tcp"
+                                      : (socksTcpOnly ? "socks5_tcp" : "socks5_tcp_udp"),
+                     proxyRemoteDnsEnabled ? "socks5_domain" : "system_resolver");
  return JNI_TRUE;
 }
 

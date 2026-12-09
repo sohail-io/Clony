@@ -8,6 +8,8 @@ import android.content.pm.ServiceInfo;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Message;
+import android.os.Bundle;
+import android.os.Build;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -248,6 +250,7 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                 BundleCompat.putBinder(stubRecord.mTarget, ProxyActivityRecord.EXTRA_ACTIVITY_RECORD,
                         stubRecord.mActivityRecord);
             }
+            setVirtualTargetIntentClassLoader(stubRecord.mTarget);
 
             int taskId = BRIActivityManager.get(BRActivityManagerNative.get().getDefault())
                     .getTaskForActivity(token, false);
@@ -276,6 +279,21 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
             }
         }
         return false;
+    }
+
+    /**
+     * The proxy Activity's launch Intent has only host classes in its class path.
+     * Set the virtual APK loader after recovering the target and immediately before
+     * handing that Intent to ActivityThread, so guest Parcelables can be unmarshalled.
+     */
+    private static void setVirtualTargetIntentClassLoader(Intent intent) {
+        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.VANILLA_ICE_CREAM || intent == null) return;
+        ClassLoader classLoader = BActivityThread.getApplicationClassLoader();
+        if (classLoader == null) return;
+        intent.setExtrasClassLoader(classLoader);
+        Slog.i(TAG, "Set virtual activity Intent loader=" + classLoader
+                + " target=" + intent.getComponent()
+                + " intentId=" + System.identityHashCode(intent));
     }
 
     private void installActivityClientController(Object launchActivityItem) {
