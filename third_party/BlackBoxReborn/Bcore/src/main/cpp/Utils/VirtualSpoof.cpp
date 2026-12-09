@@ -990,6 +990,9 @@ Java_top_niunaijun_blackbox_core_NativeCore_setBuildPropsNative(
         nextProperties["ro.boot.serialno"] = serial->second;
     }
     for (const auto &entry : explicitProductPartitionOverrides) {
+        // Build.MODEL has one virtual value; partition-specific model entries must not
+        // reintroduce stale or conflicting values after the shared model was applied.
+        if (is_product_model_property(entry.first.c_str())) continue;
         nextProperties[entry.first] = entry.second;
     }
 

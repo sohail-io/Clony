@@ -74,7 +74,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.niunaijun.blackbox.core.network.CloneProxyConfig
-import java.util.Locale
 
 private data class ProxyEndpoint(
     val host: String,
@@ -268,26 +267,6 @@ fun NekoBoxTabScreen(modifier: Modifier = Modifier) {
         scope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
-                    val existingProfiles = SagerDatabase.proxyDao.getAll()
-                    val duplicateName = existingProfiles.any { existing ->
-                        runCatching {
-                            existing.requireBean().name?.trim()?.equals(name, ignoreCase = true) == true
-                        }.getOrDefault(false)
-                    }
-                    if (duplicateName) {
-                        error("A proxy with this name already exists.")
-                    }
-                    val normalizedHost = normalizeProxyHost(endpoint.host)
-                    val duplicateAddress = existingProfiles.any { existing ->
-                        runCatching {
-                            val existingBean = existing.requireBean()
-                            normalizeProxyHost(existingBean.serverAddress.orEmpty()) == normalizedHost &&
-                                existingBean.serverPort == endpoint.port
-                        }.getOrDefault(false)
-                    }
-                    if (duplicateAddress) {
-                        error("A proxy with this address already exists.")
-                    }
                     val config = CloneProxyConfig(1, endpoint.host, endpoint.port, endpoint.username, endpoint.password)
                     val (bean, warning) = try {
                         val udpWarning = probeCloneProxy(config)
@@ -725,9 +704,6 @@ private fun ProxyGroup.isDefaultProxyGroup(): Boolean {
     return ungrouped || label.equals("Ungrouped", ignoreCase = true) ||
         label.equals("Default", ignoreCase = true)
 }
-
-private fun normalizeProxyHost(host: String): String =
-    host.trim().removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
 
 private fun parseProxyAddress(input: String): ProxyEndpoint {
     val value = input.trim()
