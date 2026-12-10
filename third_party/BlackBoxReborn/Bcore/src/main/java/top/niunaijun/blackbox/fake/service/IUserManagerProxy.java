@@ -77,6 +77,38 @@ public class IUserManagerProxy extends BinderInvocationStub {
         }
     }
 
+    @ProxyMethod("getUserInfo")
+    public static class GetUserInfo extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String virtualPackage = BActivityThread.getAppPackageName();
+            if (virtualPackage != null) {
+                int requestedUserId = args != null && args.length > 0 && args[0] instanceof Integer
+                        ? (Integer) args[0] : BActivityThread.getUserId();
+                Slog.i(TAG, "virtual_user_info package=" + virtualPackage
+                        + " requestedUserId=" + requestedUserId
+                        + " virtualUserId=" + BActivityThread.getUserId());
+                return BRUserInfo.get()._new(requestedUserId, "BlackBox",
+                        BRUserInfo.get().FLAG_PRIMARY());
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSeedAccountOptions")
+    public static class GetSeedAccountOptions extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String virtualPackage = BActivityThread.getAppPackageName();
+            if (virtualPackage != null) {
+                Slog.i(TAG, "virtual_seed_account_options package=" + virtualPackage
+                        + " userId=" + BActivityThread.getUserId() + " result=empty");
+                return null;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
     @ProxyMethod("getUsers")
     public static class getUsers extends MethodHook {
         @Override

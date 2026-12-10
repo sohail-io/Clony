@@ -39,6 +39,7 @@ public class IWindowManagerProxy extends BinderInvocationStub {
     public static class OpenSession extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            android.util.Log.i("CaptchaImeGuard", "WindowManager openSession intercepted");
             IInterface session = (IInterface) method.invoke(who, args);
             IWindowSessionProxy IWindowSessionProxy = new IWindowSessionProxy(session);
             IWindowSessionProxy.injectHook();

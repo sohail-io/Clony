@@ -43,6 +43,8 @@ import top.niunaijun.blackbox.utils.compat.ContextCompat;
 public final class AppInstrumentation extends BaseInstrumentationDelegate implements IInjectHook {
 
     private static final String TAG = AppInstrumentation.class.getSimpleName();
+    private static final String GOOGLE_ADD_ACCOUNT_CONTROLLER =
+            "com.google.android.gms.auth.uiflows.addaccount.AddAccountController";
 
     private static final Map<String, AppComponentFactory> APP_COMPONENT_FACTORIES =
             new ConcurrentHashMap<>();
@@ -298,6 +300,65 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         if (state != null) state.setClassLoader(guestClassLoader);
     }
 
+    private static void prepareGoogleAccountActivityIntentForApi35(Activity activity,
+                                                                    Bundle state) {
+        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.VANILLA_ICE_CREAM
+                || activity == null
+                || !"com.google.android.gms".equals(activity.getPackageName())
+                || !activity.getClass().getName().contains(".auth.uiflows.addaccount.")) {
+            return;
+        }
+
+        Intent original = activity.getIntent();
+        if (original == null) return;
+        ClassLoader activityLoader = activity.getClass().getClassLoader();
+        ClassLoader appLoader = BActivityThread.getApplicationClassLoader();
+        ClassLoader threadLoader = Thread.currentThread().getContextClassLoader();
+        ClassLoader parcelableLoader = canLoadGoogleAddAccountController(activityLoader)
+                ? activityLoader
+                : canLoadGoogleAddAccountController(threadLoader) ? threadLoader
+                : appLoader != null ? appLoader : activityLoader;
+        if (parcelableLoader == null) return;
+
+        Log.i(TAG, "Google account Parcelable loader activity=" + activity.getClass().getName()
+                + " activityLoader=" + loaderName(activityLoader)
+                + " threadLoader=" + loaderName(threadLoader)
+                + " appLoader=" + loaderName(appLoader)
+                + " selectedLoader=" + loaderName(parcelableLoader)
+                + " resolvesController=" + canLoadGoogleAddAccountController(parcelableLoader));
+
+        Parcel parcel = Parcel.obtain();
+        try {
+            // API 35 caches the original loader in lazily parcelled extras. Rebuild
+            // the Intent before Google Play services reads its dynamic-module Parcelable.
+            original.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            Intent refreshed = Intent.CREATOR.createFromParcel(parcel);
+            setInstagramIntentExtrasClassLoader(refreshed, parcelableLoader);
+            activity.setIntent(refreshed);
+            if (state != null) state.setClassLoader(parcelableLoader);
+            Log.i(TAG, "API35 rehydrated Google account Intent oldId="
+                    + System.identityHashCode(original) + " newId="
+                    + System.identityHashCode(refreshed));
+        } catch (Throwable error) {
+            Log.e(TAG, "API35 failed to rehydrate Google account Intent", error);
+            setInstagramIntentExtrasClassLoader(original, parcelableLoader);
+            if (state != null) state.setClassLoader(parcelableLoader);
+        } finally {
+            parcel.recycle();
+        }
+    }
+
+    private static boolean canLoadGoogleAddAccountController(ClassLoader classLoader) {
+        if (classLoader == null) return false;
+        try {
+            Class.forName(GOOGLE_ADD_ACCOUNT_CONTROLLER, false, classLoader);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     @Override
     public Application newApplication(ClassLoader cl, String className, Context context) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         ContextCompat.fix(context);
@@ -343,6 +404,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle, PersistableBundle persistentState) {
         prepareGuestClassLoader(activity, icicle);
+        prepareGoogleAccountActivityIntentForApi35(activity, icicle);
         prepareInstagramActivityState(activity, icicle);
         checkActivity(activity);
         rehydrateInstagramIntentForApi35(activity);
@@ -357,6 +419,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
         prepareGuestClassLoader(activity, icicle);
+        prepareGoogleAccountActivityIntentForApi35(activity, icicle);
         prepareInstagramActivityState(activity, icicle);
         checkActivity(activity);
         rehydrateInstagramIntentForApi35(activity);

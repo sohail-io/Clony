@@ -888,7 +888,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             int checkedUid = args.length > 2 ? MethodParameterUtils.toInt(args[2]) : -1;
             if (shouldGrantVirtualAccountManagerPermission(permission,
                     config == null ? null : config.packageName, checkedUid,
-                    android.os.Process.myUid())) {
+                    BlackBoxCore.getHostUid())) {
                 Slog.i(TAG, "virtual_permission_granted permission=" + permission
                         + " package=" + config.packageName + " userId=" + config.userId);
                 return PackageManager.PERMISSION_GRANTED;
@@ -937,7 +937,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             AppConfig config = BActivityThread.getAppConfig();
             if (shouldGrantVirtualAccountManagerPermission(permission,
                     config == null ? null : config.packageName, checkedUid,
-                    android.os.Process.myUid())) {
+                    BlackBoxCore.getHostUid())) {
                 Slog.i(TAG, "virtual_permission_granted permission=" + permission
                         + " package=" + config.packageName + " userId=" + config.userId);
                 return PackageManager.PERMISSION_GRANTED;
@@ -947,10 +947,10 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     }
 
     public static boolean shouldGrantVirtualAccountManagerPermission(String permission,
-            String virtualPackage, int checkedUid, int processUid) {
+            String virtualPackage, int checkedUid, int expectedUid) {
         return Manifest.permission.ACCOUNT_MANAGER.equals(permission)
                 && "com.google.android.gms".equals(virtualPackage)
-                && checkedUid == processUid;
+                && checkedUid == expectedUid;
     }
 
     

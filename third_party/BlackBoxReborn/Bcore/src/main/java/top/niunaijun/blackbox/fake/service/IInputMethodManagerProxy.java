@@ -65,10 +65,21 @@ public final class IInputMethodManagerProxy extends BinderInvocationStub {
     @Override public boolean isBadEnv() { return false; }
 
     @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if (method.getName().toLowerCase(java.util.Locale.ROOT).contains("input") ||
+                method.getName().toLowerCase(java.util.Locale.ROOT).contains("hide")) {
+            android.util.Log.i("CaptchaImeGuard", "IInputMethodManager call=" + method.getName());
+        }
         Object[] forwarded = args == null ? null : args.clone();
         if (forwarded != null) for (int i = 0; i < forwarded.length; i++) {
             if (forwarded[i] instanceof EditorInfo) {
-                forwarded[i] = forHost((EditorInfo) forwarded[i], BlackBoxCore.getHostPkg());
+                EditorInfo editorInfo = (EditorInfo) forwarded[i];
+                CharSequence hint = editorInfo.hintText;
+                if ("com.instagram.android".equals(editorInfo.packageName) && hint != null &&
+                        hint.toString().toLowerCase(java.util.Locale.ROOT).contains("code from the image")) {
+                    IWindowSessionProxy.markInstagramCaptchaFieldFocused();
+                    android.util.Log.i("CaptchaImeGuard", "Marked CAPTCHA focus from EditorInfo hint");
+                }
+                forwarded[i] = forHost(editorInfo, BlackBoxCore.getHostPkg());
             }
         }
         try { return method.invoke(getBase(), forwarded); }
