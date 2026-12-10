@@ -2,6 +2,7 @@ package top.niunaijun.blackbox.fake.delegate;
 
 import android.app.Activity;
 import android.app.Application;
+import android.app.AppComponentFactory;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
@@ -15,9 +16,14 @@ import android.view.View;
 import android.util.Log;
 
 import java.lang.reflect.Field;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import black.android.app.BRActivity;
 import black.android.app.BRActivityThread;
+import black.android.app.BRApplication;
+import black.android.app.BRContextImpl;
+import black.android.app.BRLoadedApk;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.app.CloneStaticTextOverlay;
@@ -37,6 +43,9 @@ import top.niunaijun.blackbox.utils.compat.ContextCompat;
 public final class AppInstrumentation extends BaseInstrumentationDelegate implements IInjectHook {
 
     private static final String TAG = AppInstrumentation.class.getSimpleName();
+
+    private static final Map<String, AppComponentFactory> APP_COMPONENT_FACTORIES =
+            new ConcurrentHashMap<>();
 
     private static AppInstrumentation sAppInstrumentation;
 
@@ -292,7 +301,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     @Override
     public Application newApplication(ClassLoader cl, String className, Context context) throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         ContextCompat.fix(context);
-        Application application = super.newApplication(cl, className, context);
+        Application application = instantiateWithPackageFactory(cl, className, context);
         if (Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM
                 && context != null && "com.instagram.android".equals(context.getPackageName())) {
             boolean activated = NativeCore.activateDeferredProxyHooks();
@@ -303,6 +312,31 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
                 throw new IllegalStateException("Could not activate Instagram proxy hooks after API 35 Application attach");
             }
         }
+        return application;
+    }
+
+    private Application instantiateWithPackageFactory(ClassLoader classLoader, String className,
+                                                        Context context)
+            throws InstantiationException, IllegalAccessException, ClassNotFoundException {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || context == null) {
+            return super.newApplication(classLoader, className, context);
+        }
+        Object loadedApk = BRContextImpl.get(context).mPackageInfo();
+        AppComponentFactory factory = loadedApk == null
+                ? null : BRLoadedApk.get(loadedApk).getAppFactory();
+        if (factory == null || factory.getClass() == AppComponentFactory.class) {
+            return super.newApplication(classLoader, className, context);
+        }
+
+        Application application = factory.instantiateApplication(classLoader, className);
+        if (application == null) {
+            throw new InstantiationException("AppComponentFactory returned no Application for "
+                    + context.getPackageName());
+        }
+        BRApplication.get(application).attach(context);
+        APP_COMPONENT_FACTORIES.put(context.getPackageName(), factory);
+        Log.i(TAG, "Initialized package AppComponentFactory package=" + context.getPackageName()
+                + " factory=" + factory.getClass().getName());
         return application;
     }
 
@@ -412,7 +446,19 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             setInstagramIntentExtrasClassLoader(intent, extrasLoader);
         }
         try {
-            Activity activity = super.newActivity(cl, className, intent);
+            String packageName = intent == null || intent.getComponent() == null
+                    ? null : intent.getComponent().getPackageName();
+            AppComponentFactory packageFactory = packageName == null
+                    || className == null
+                    || className.startsWith("top.niunaijun.blackbox.proxy.")
+                    ? null : APP_COMPONENT_FACTORIES.get(packageName);
+            Activity activity = packageFactory == null
+                    ? super.newActivity(cl, className, intent)
+                    : packageFactory.instantiateActivity(cl, className, intent);
+            if (packageFactory != null) {
+                Log.i(TAG, "Using initialized package AppComponentFactory package=" + packageName
+                        + " factory=" + packageFactory.getClass().getName());
+            }
             if (intent != null && instagramActivity) {
                 ClassLoader activityLoader = activity.getClass().getClassLoader();
                 if (canLoadInstagramParcelable(activityLoader)) {

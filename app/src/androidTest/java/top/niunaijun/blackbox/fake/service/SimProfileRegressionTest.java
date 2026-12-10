@@ -52,12 +52,12 @@ public class SimProfileRegressionTest {
     @Test
     @androidx.test.filters.SdkSuppress(minSdkVersion = 35, maxSdkVersion = 36)
     public void japanProfileCreatesReadableSubscriptionWithoutAnExistingSim() {
-        CloneNetworkIdentityStore.Options japan = options(true, false, false, "NTT DOCOMO", "jp", "44010", "");
+        CloneNetworkIdentityStore.Options japan = options(true, false, false, "au (KDDI)", "jp", "44051", "");
         android.telephony.SubscriptionInfo info = ISubProxy.createSimulatedSubscription(japan, 1, 0, "", "");
         assertEquals("jp", info.getCountryIso());
-        assertEquals("NTT DOCOMO", info.getCarrierName().toString());
+        assertEquals("au (KDDI)", info.getCarrierName().toString());
         assertEquals("440", info.getMccString());
-        assertEquals("10", info.getMncString());
+        assertEquals("51", info.getMncString());
     }
 
     @Test

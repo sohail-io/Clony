@@ -1801,6 +1801,12 @@ private fun ClonyHomeRedesigned(
     }
     val occupiedNames = remember(apps) { apps.flatMap { listOfNotNull(it.packageName, it.customPackageName) }.toSet() }
     val detailApp = systemApps.firstOrNull { it.packageName == detailPackage }
+    val simProfileNumberUserId = remember(apps, editingClone?.virtualUserId) {
+        editingClone?.virtualUserId ?: runCatching {
+            val maxUserId = BlackBoxCore.get().getUsers().orEmpty().maxOfOrNull { it.id } ?: 0
+            maxOf(RUNTIME_USER_ID_START, maxUserId + 1)
+        }.getOrDefault(RUNTIME_USER_ID_START)
+    }
     val matchingApps = remember(systemApps, query) {
         if (query.isBlank()) systemApps else systemApps.filter {
             it.label.contains(query, true) || it.packageName.contains(query, true)
@@ -2131,6 +2137,9 @@ private fun ClonyHomeRedesigned(
                     CloneFeatureScreen.CONNECTION_OPERATOR_INFO -> ConnectionOperatorInfoScreen(
                         appLabel = detailApp.label,
                         editingCloneName = editingClone?.displayName,
+                        simulationPackage = detailApp.packageName,
+                        simulationUserId = simProfileNumberUserId,
+                        simulationNumberIsPreview = editingClone?.virtualUserId == null,
                         settings = networkIdentitySettings,
                         onSettingsChange = { updatedSettings ->
                             networkIdentitySettings = updatedSettings

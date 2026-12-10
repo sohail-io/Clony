@@ -46,6 +46,8 @@ internal object SimProfileDirectory {
         "https://mcc-mnc.dev/insights/largest-mobile-operator-europe-2026"
     private const val UAE_RANKING_SOURCE =
         "https://ise-prodnr-eu-west-1-data-integration.s3-eu-west-1.amazonaws.com/202603/bed5be39-293a-4ea5-b880-4ed20c2c0279.pdf"
+    private const val KDDI_RANKING_SOURCE =
+        "https://www.kddi.com/corporate/ir/finance/mobile-subscription?aid=co-ir-0001"
 
     private fun entry(
         iso: String,
@@ -95,7 +97,7 @@ internal object SimProfileDirectory {
         entry("in", "India", "Jio", "405854", "477,823,616 subscriptions", "2026-06", GLOBAL_RANKING_SOURCE, "india"),
         entry("id", "Indonesia", "Telkomsel", "51010", "153,500,000 subscriptions", "2026-06", GLOBAL_RANKING_SOURCE, "indonesia"),
         entry("ir", "Iran", "MCI (Hamrah-e-Avval)", "43211", "79,000,000 subscriptions", "2026-06", GLOBAL_RANKING_SOURCE, "iran"),
-        entry("jp", "Japan", "NTT DOCOMO", "44010", "89,673,000 subscriptions", "2026-06", GLOBAL_RANKING_SOURCE, "japan"),
+        entry("jp", "Japan", "au (KDDI)", "44051", "74,511,000 mobile subscriptions", "2026-09", KDDI_RANKING_SOURCE, "japan"),
         entry("mx", "Mexico", "Telcel", "334020", "84,531,000 subscriptions", "2026-06", GLOBAL_RANKING_SOURCE, "mexico"),
         entry("ng", "Nigeria", "MTN Nigeria", "62130", "92,208,000 subscriptions", "2026-06", GLOBAL_RANKING_SOURCE, "nigeria"),
         entry("pk", "Pakistan", "Jazz", "41001", "75,421,212 subscriptions", "2026-06", GLOBAL_RANKING_SOURCE, "pakistan"),

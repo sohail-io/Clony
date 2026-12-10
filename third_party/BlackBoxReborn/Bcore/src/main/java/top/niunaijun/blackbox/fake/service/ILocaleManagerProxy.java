@@ -91,4 +91,25 @@ public final class ILocaleManagerProxy extends BinderInvocationStub {
             }
         }
     }
+
+    @ProxyMethod("setApplicationLocales")
+    public static class SetApplicationLocales extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String virtualPackage = BActivityThread.getAppPackageName();
+            if (args != null && args.length > 0 && args[0] instanceof String
+                    && virtualPackage != null && virtualPackage.equals(args[0])) {
+                // The real LocaleManager checks CHANGE_CONFIGURATION against the
+                // host process UID, so forwarding a guest package write crashes
+                // apps that try to persist their own locale. Ignore guest locale
+                // writes until the runtime has per-clone locale storage.
+                return null;
+            }
+            try {
+                return method.invoke(who, args);
+            } catch (InvocationTargetException error) {
+                throw error.getCause();
+            }
+        }
+    }
 }

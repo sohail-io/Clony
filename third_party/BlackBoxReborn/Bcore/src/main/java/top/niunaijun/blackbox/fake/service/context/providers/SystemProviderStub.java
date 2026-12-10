@@ -88,6 +88,12 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
                             + "handling " + describeCall(args) + " through the safe fallback");
                     return replaceAndroidIdCallResult(args, rejectedCallResult(args));
                 }
+                if (cause instanceof SecurityException && isSettingsWriteCall(args)) {
+                    Slog.w("SystemProviderStub", "Ignoring denied settings write "
+                            + describeCall(args) + " from virtual package="
+                            + getVirtualPackageName() + " userId=" + getVirtualUserId());
+                    return rejectedCallResult(args);
+                }
                 throw cause;
             }
         }
@@ -282,6 +288,19 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
             }
         }
         return result;
+    }
+
+    private boolean isSettingsWriteCall(Object[] args) {
+        if (args == null) return false;
+        for (Object arg : args) {
+            if (!(arg instanceof String)) continue;
+            String command = (String) arg;
+            if (command.startsWith("PUT_") || command.startsWith("DELETE_")
+                    || command.startsWith("RESET_")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void fixCallAttribution(Object[] args) {

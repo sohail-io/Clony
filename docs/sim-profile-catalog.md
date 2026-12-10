@@ -1,10 +1,11 @@
 # SIM profile catalog
 
 The offline picker offers 241 countries and territories with verified carrier
-profiles, including Kosovo (XK). The original 35 presets retain their existing
-carrier, PLMN, subscriber evidence and ranking period in `SimProfileDirectory.kt`.
-The other 206 entries come from `RegistryCarrierProfiles.kt` and identify a
-representative operating network. A subscriber ranking is optional for these entries.
+profiles, including Kosovo (XK). The catalog's original 35 presets, with their
+current carrier, PLMN, subscriber evidence and ranking period, are in
+`SimProfileDirectory.kt`. The other 206 entries come from
+`RegistryCarrierProfiles.kt` and identify a representative operating network.
+A subscriber ranking is optional for these entries.
 
 ## Verification and shared networks
 
@@ -69,6 +70,7 @@ Sources:
 - [MCC-MNC.dev data methodology and license](https://mcc-mnc.dev/about-data)
 - [MCC-MNC.dev Europe operator ranking](https://mcc-mnc.dev/insights/largest-mobile-operator-europe-2026)
 - [TeleGeography global operator ranking](https://resources.telegeography.com/mobile-monsters-the-worlds-biggest-operators)
+- [KDDI mobile service subscription data](https://www.kddi.com/corporate/ir/finance/mobile-subscription?aid=co-ir-0001)
 - [e& FY2025 UAE subscriber and market-share reporting](https://ise-prodnr-eu-west-1-data-integration.s3-eu-west-1.amazonaws.com/202603/bed5be39-293a-4ea5-b880-4ed20c2c0279.pdf)
 - [Etisalat's current group identity](https://www.eand.com/en/news/27-10-26-etisalat-record-9m-2026-performance.html)
 

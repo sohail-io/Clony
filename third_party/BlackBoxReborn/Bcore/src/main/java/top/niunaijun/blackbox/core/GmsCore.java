@@ -1,5 +1,6 @@
 package top.niunaijun.blackbox.core;
 
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 
 import java.util.HashSet;
@@ -51,14 +52,27 @@ public class GmsCore {
     private static InstallResult installPackages(Set<String> list, int userId) {
         BlackBoxCore blackBoxCore = BlackBoxCore.get();
         for (String packageName : list) {
-            if (blackBoxCore.isInstalled(packageName, userId)) {
-                continue;
-            }
+            PackageInfo hostPackageInfo;
             try {
-                BlackBoxCore.getContext().getPackageManager().getApplicationInfo(packageName, 0);
+                hostPackageInfo = BlackBoxCore.getContext().getPackageManager()
+                        .getPackageInfo(packageName, 0);
             } catch (PackageManager.NameNotFoundException e) {
                 continue;
             }
+
+            if (blackBoxCore.isInstalled(packageName, userId)) {
+                PackageInfo virtualPackageInfo = BlackBoxCore.getBPackageManager()
+                        .getPackageInfo(packageName, 0, userId);
+                if (virtualPackageInfo != null
+                        && virtualPackageInfo.versionCode >= hostPackageInfo.versionCode) {
+                    continue;
+                }
+                Slog.i(TAG, "Updating virtual Google service " + packageName + " for userId="
+                        + userId + " from version="
+                        + (virtualPackageInfo == null ? "unknown" : virtualPackageInfo.versionCode)
+                        + " to host version=" + hostPackageInfo.versionCode);
+            }
+
             // Installed Google packages are often split APKs. The installed-package
             // path transfers the base and every split, unlike installPackageAsUser().
             InstallResult installResult = blackBoxCore.installInstalledPackageAsUser(packageName, userId);

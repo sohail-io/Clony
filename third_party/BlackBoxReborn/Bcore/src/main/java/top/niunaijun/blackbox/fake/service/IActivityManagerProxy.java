@@ -130,19 +130,26 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     return method.invoke(who, args);
                 }
 
+                String authority = (String) auth;
+                boolean googleProviderAuthority = authority.contains("com.google.android.gms")
+                        || authority.contains("com.android.vending")
+                        || authority.contains("com.google.android.gsf");
+                ProviderInfo virtualGoogleProvider = googleProviderAuthority
+                        ? BlackBoxCore.getBPackageManager().resolveContentProvider(
+                                authority, GET_META_DATA, BActivityThread.getUserId())
+                        : null;
+
                 if (BuildCompat.isQ()) {
                     args[1] = BlackBoxCore.getHostPkg();
                 }
 
-                if (auth.equals("settings")
+                boolean useRealProvider = auth.equals("settings")
                         || auth.equals("media")
                         || auth.equals("telephony")
-                        || ((String) auth).contains("com.google.android.gms")
-                        || ((String) auth).contains("com.android.vending")
-                        || ((String) auth).contains("com.google.android.gsf")
-                        || auth.equals("com.google.android.gms.chimera")
                         || auth.equals("com.huawei.android.launcher.settings")
-                        || auth.equals("com.hihonor.android.launcher.settings")) {
+                        || auth.equals("com.hihonor.android.launcher.settings")
+                        || (googleProviderAuthority && virtualGoogleProvider == null);
+                if (useRealProvider) {
                     if (auth.equals("media")) {
                         int userIndex = getUserIndex();
                         if (userIndex >= 0 && userIndex < args.length
@@ -160,17 +167,20 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     ContentProviderDelegate.update(content, (String) auth);
                     return content;
                 } else {
-                    
-
-                    ProviderInfo providerInfo = BlackBoxCore.getBPackageManager()
-                            .resolveContentProvider(
-                                    (String) auth, GET_META_DATA, BActivityThread.getUserId());
+                    ProviderInfo providerInfo = virtualGoogleProvider != null
+                            ? virtualGoogleProvider
+                            : BlackBoxCore.getBPackageManager().resolveContentProvider(
+                                    authority, GET_META_DATA, BActivityThread.getUserId());
                     if (providerInfo == null) {
-                        
                         return null;
                     }
 
-                    
+                    if (googleProviderAuthority) {
+                        Slog.d(TAG, "Routing Google provider authority=" + authority
+                                + " to virtual package=" + providerInfo.packageName
+                                + " userId=" + BActivityThread.getUserId());
+                    }
+
                     IBinder providerBinder = null;
                     if (BActivityThread.getAppPid() != -1) {
                         AppConfig appConfig = BlackBoxCore.getBActivityManager()

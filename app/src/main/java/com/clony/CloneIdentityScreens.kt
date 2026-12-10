@@ -1,9 +1,12 @@
 package com.clony
 
-import java.util.Locale
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
+import java.util.Locale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -43,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import top.niunaijun.blackbox.core.CloneHardwareIdentityStore
 import top.niunaijun.blackbox.core.CloneNetworkIdentityStore
+import top.niunaijun.blackbox.fake.service.VirtualDeviceIdentity
 
 internal data class CloneHardwareIdentitySettings(
     val hideCpuGpuInfo: Boolean = false,
@@ -283,6 +287,9 @@ internal fun NetworkRadioIdentityScreen(
 internal fun ConnectionOperatorInfoScreen(
     appLabel: String,
     editingCloneName: String?,
+    simulationPackage: String,
+    simulationUserId: Int,
+    simulationNumberIsPreview: Boolean,
     settings: CloneNetworkIdentitySettings,
     onSettingsChange: (CloneNetworkIdentitySettings) -> Unit
 ) {
@@ -293,6 +300,29 @@ internal fun ConnectionOperatorInfoScreen(
     }
     val selectedSimProfile = selectedCountry?.carrier?.takeIf {
         it.carrierName == settings.simCarrierName && it.operatorCode == settings.simOperatorCode
+    }
+    val hasConfiguredSimProfile = settings.simulateSimProfile &&
+        settings.simCountryIso.matches(Regex("(?i)[a-z]{2}")) &&
+        settings.simCarrierName.isNotBlank() &&
+        settings.simOperatorCode.matches(Regex("[0-9]{5,6}"))
+    val simulatedPhoneNumber = remember(
+        settings.simulateSimProfile,
+        settings.simCountryIso,
+        settings.simCarrierName,
+        settings.simOperatorCode,
+        simulationPackage,
+        simulationUserId
+    ) {
+        if (hasConfiguredSimProfile) {
+            VirtualDeviceIdentity.getProfilePhoneNumber(
+                context,
+                simulationPackage,
+                simulationUserId,
+                settings.simCountryIso
+            )
+        } else {
+            null
+        }
     }
     var showSimProfilePicker by remember { mutableStateOf(false) }
     var showNetworkCodes by remember(selectedCountry?.iso) { mutableStateOf(false) }
@@ -372,6 +402,31 @@ internal fun ConnectionOperatorInfoScreen(
                 value = selectedCountry?.name ?: "Choose",
                 onClick = { showSimProfilePicker = true }
             )
+        }
+        if (hasConfiguredSimProfile) {
+            item {
+                DetailActionCard(
+                    title = "Synthetic phone number",
+                    description = when {
+                        simulatedPhoneNumber == null -> "No synthetic number format is available for this country."
+                        simulationNumberIsPreview -> "Preview for the next copy. Each copy gets its own number. Tap to copy."
+                        else -> "Tap to copy this copy's generated SIM number."
+                    },
+                    value = simulatedPhoneNumber ?: "Unavailable",
+                    enabled = simulatedPhoneNumber != null,
+                    onClick = {
+                        simulatedPhoneNumber?.let { phoneNumber ->
+                            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            if (clipboard != null) {
+                                clipboard.setPrimaryClip(
+                                    ClipData.newPlainText("Synthetic SIM phone number", phoneNumber)
+                                )
+                                Toast.makeText(context, "Phone number copied", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                )
+            }
         }
         if (settings.simulateSimProfile && selectedSimProfile != null) {
             item {

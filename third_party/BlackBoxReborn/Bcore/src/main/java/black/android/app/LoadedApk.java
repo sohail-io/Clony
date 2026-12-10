@@ -1,6 +1,7 @@
 package black.android.app;
 
 import android.app.Application;
+import android.app.AppComponentFactory;
 import android.app.IServiceConnection;
 import android.app.Instrumentation;
 import android.content.BroadcastReceiver;
@@ -62,6 +63,9 @@ public interface LoadedApk {
 
     @BMethod
     ClassLoader getClassLoader();
+
+    @BMethod
+    AppComponentFactory getAppFactory();
 
     @BMethod
     IServiceConnection getServiceDispatcher(ServiceConnection ServiceConnection0, Context Context1, Handler Handler2, int int3);

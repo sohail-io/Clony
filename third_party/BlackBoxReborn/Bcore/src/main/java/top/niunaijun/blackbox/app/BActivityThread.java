@@ -677,6 +677,10 @@ public class BActivityThread extends IBActivityThread.Stub {
             if (BuildCompat.isU()) {
                 top.niunaijun.blackbox.fake.service.ILocaleManagerProxy.installForContext(application);
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                top.niunaijun.blackbox.fake.service.ISafetyCenterManagerProxy
+                        .installForContext(application);
+            }
             
             mInitialApplication = application;
             // The manual fallback path does not populate LoadedApk.mApplication like
@@ -751,6 +755,16 @@ public class BActivityThread extends IBActivityThread.Stub {
             }
         } catch (Exception e) {
             Slog.w(TAG, "Failed to create application normally: " + e.getMessage());
+        }
+
+        // A declared component factory may initialize app-owned state while creating
+        // the Application. Do not silently bypass it with Class.newInstance(); for
+        // apps such as Facebook, the factory must also create the later Activities.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                && !TextUtils.isEmpty(appInfo.appComponentFactory)) {
+            Slog.e(TAG, "Skipping manual Application fallback because the declared AppComponentFactory "
+                    + "could not create " + appInfo.className + ": " + appInfo.appComponentFactory);
+            return null;
         }
         
         try {
@@ -891,17 +905,27 @@ public class BActivityThread extends IBActivityThread.Stub {
     
     private Application createApplication(android.content.pm.ApplicationInfo appInfo) {
         try {
-            
             ClassLoader classLoader = getClassLoader(appInfo);
-            Class<?> appClass = classLoader.loadClass(appInfo.className);
-            Application application = (Application) appClass.newInstance();
-            
-            
-            ensureApplicationBaseContext(application, appInfo);
-            
+            Context packageContext = createPackageContext(appInfo);
+            if (packageContext == null) {
+                packageContext = createFallbackContext(appInfo.packageName);
+            }
+            if (packageContext == null) {
+                throw new IllegalStateException("No package context for " + appInfo.packageName);
+            }
+
+            String applicationClassName = TextUtils.isEmpty(appInfo.className)
+                    ? Application.class.getName() : appInfo.className;
+            Application application = AppInstrumentation.get().newApplication(
+                    classLoader, applicationClassName, packageContext);
+            if (application == null) {
+                throw new IllegalStateException("Instrumentation returned no Application for "
+                        + appInfo.packageName);
+            }
             return application;
         } catch (Exception e) {
-            Slog.e(TAG, "Error creating application: " + e.getMessage());
+            Slog.e(TAG, "Error creating application through its component factory: "
+                    + appInfo.className, e);
             return null;
         }
     }
