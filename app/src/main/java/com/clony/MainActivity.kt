@@ -43,6 +43,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -99,6 +101,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.activity.result.contract.ActivityResultContracts
 import com.clony.ui.theme.ClonyTheme
+import com.clony.ui.theme.ProxyCountryLime
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -153,7 +156,8 @@ private data class CloneProxyProfileOption(
 private data class CloneProxyDisplay(
     val applied: Boolean,
     val ipv4: String?,
-    val lookupComplete: Boolean
+    val lookupComplete: Boolean,
+    val countryName: String? = null
 )
 
 private data class CloneProxyLookupKey(
@@ -174,7 +178,7 @@ private fun CloneProxyConfig.lookupKey() = CloneProxyLookupKey(
     password = password
 )
 
-private fun ProxyEntity.toCloneProxyConfig(): CloneProxyConfig {
+internal fun ProxyEntity.toCloneProxyConfig(): CloneProxyConfig {
     val bean = requireBean()
     val host = bean.serverAddress
     val port = bean.serverPort
@@ -1139,7 +1143,8 @@ class MainActivity : ComponentActivity() {
                         proxyCheckFailed = true
                         compareCloneProxyProtocols(config).also { proxyCheckFailed = false }
                     }
-                    val selectedConfig = test?.config ?: CloneProxyConfig.parse(0, "")
+                    val selectedConfig = test?.config?.withProfileId(savedProfile?.id ?: 0L)
+                        ?: CloneProxyConfig.parse(0, "")
                     val previousProxy = CloneProxyStore.read(this@MainActivity, tile.packageName, userId)
                     // A transport change on the same endpoint preserves this copy's region and GPS.
                     if (previousProxy.type != 0 && selectedConfig.type != 0 &&
@@ -1644,6 +1649,20 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+private fun CloneHeaderBackButton(onClick: () -> Unit) {
+    FilledIconButton(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp)
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_clone_header_back),
+            contentDescription = "Back",
+            modifier = Modifier.size(28.dp)
+        )
+    }
+}
+
+@Composable
 @OptIn(ExperimentalMaterial3Api::class)
 private fun ClonyHomeRedesigned(
     apps: List<AppTile>,
@@ -1669,6 +1688,7 @@ private fun ClonyHomeRedesigned(
     onDeleteClone: (AppTile) -> Unit
 ) {
     var selectedTab by remember { mutableStateOf(0) }
+    var proxyRefreshRevision by remember { mutableStateOf(0) }
     var detailPackage by remember { mutableStateOf<String?>(null) }
     var editingClone by remember { mutableStateOf<AppTile?>(null) }
     var query by remember { mutableStateOf("") }
@@ -1745,6 +1765,8 @@ private fun ClonyHomeRedesigned(
                 lookupComplete = config == null
             )
         }
+        val tikTokCloneKeys = clones.filter { isTikTokProxyCountryPackage(it.packageName) }
+            .map(::cloneProxyKey).toSet()
         val proxyLookupLimit = Semaphore(4)
         val clonesByProxy = clones.mapNotNull { clone ->
             val key = cloneProxyKey(clone)
@@ -1761,15 +1783,26 @@ private fun ClonyHomeRedesigned(
                         TRACE_TAG,
                         "event=clone_ipv4_lookup_begin trace_id=$traceId clone_identities=$cloneIdentityLog proxy_type=${config.type}"
                     )
-                    val proxyIpv4 = proxyLookupLimit.withPermit {
+                    val displayExit = proxyLookupLimit.withPermit {
                         try {
-                            ProxyRegionResolver.detectPublicIpv4(config, traceId).also {
+                            val resolvedExit = if (cloneKeys.any(tikTokCloneKeys::contains)) {
+                                try {
+                                    ProxyRegionResolver.detectDisplayExit(config, traceId)
+                                } catch (_: java.io.IOException) {
+                                    // Country lookup failure must not take away the existing IPv4 indicator.
+                                    null
+                                }
+                            } else null
+                            (resolvedExit ?: ProxyDisplayExit(
+                                ProxyRegionResolver.detectPublicIpv4(config, traceId), null
+                            )).also {
                                 Log.i(
                                     TRACE_TAG,
                                     "event=clone_ipv4_lookup_complete trace_id=$traceId result=success clone_identities=$cloneIdentityLog"
                                 )
                             }
                         } catch (error: Exception) {
+                            if (error is kotlinx.coroutines.CancellationException) throw error
                             val detail = error.message
                                 ?.replace(Regex("[\\r\\n\\t ]+"), "_")
                                 ?.take(120)
@@ -1783,8 +1816,9 @@ private fun ClonyHomeRedesigned(
                     val updatedDisplays = cloneKeys.associateWith { key ->
                         CloneProxyDisplay(
                             applied = true,
-                            ipv4 = proxyIpv4,
-                            lookupComplete = true
+                            ipv4 = displayExit?.ipv4,
+                            lookupComplete = true,
+                            countryName = displayExit?.countryName.takeIf { key in tikTokCloneKeys }
                         )
                     }
                     withContext(Dispatchers.Main) {
@@ -1995,10 +2029,14 @@ private fun ClonyHomeRedesigned(
                         Text("Private app copies", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     TextButton(onClick = { context.startActivity(Intent(context, BatteryDiagnosticsActivity::class.java)) }) { Text("Diagnostics") }
-                    TextButton(onClick = onRefresh) { Text("Refresh") }
+                    TextButton(onClick = {
+                        if (selectedTab == 2) proxyRefreshRevision++
+                        onRefresh()
+                    }) { Text("Refresh") }
                 } else {
                     if (cloneFeatureScreen == CloneFeatureScreen.CLONE_SETTINGS) {
-                        TextButton(onClick = { detailPackage = null; editingClone = null }) { Text("← Back") }
+                        CloneHeaderBackButton(onClick = { detailPackage = null; editingClone = null })
+                        Spacer(Modifier.width(8.dp))
                         Image(detailApp.icon, null, Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)))
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
@@ -2027,7 +2065,8 @@ private fun ClonyHomeRedesigned(
                         } else {
                             CloneFeatureScreen.CLONE_SETTINGS
                         }
-                        TextButton(onClick = { cloneFeatureScreen = backTarget }) { Text("← Back") }
+                        CloneHeaderBackButton(onClick = { cloneFeatureScreen = backTarget })
+                        Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(pageTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
@@ -2239,6 +2278,9 @@ private fun ClonyHomeRedesigned(
                                                 else -> cloneProxyDisplay.ipv4 ?: "Unavailable"
                                             },
                                             proxyApplied = cloneProxyDisplay?.applied == true,
+                                            proxyCountry = cloneProxyDisplay?.countryName.takeIf {
+                                                cloneProxyDisplay?.applied == true && cloneProxyDisplay.ipv4 != null
+                                            },
                                             isBusy = busyPackageName == app.packageName,
                                             isEnabled = busyPackageName == null,
                                             modifier = Modifier.weight(1f),
@@ -2286,7 +2328,12 @@ private fun ClonyHomeRedesigned(
                         }
                     }
                 } else {
-                    NekoBoxTabScreen(Modifier.fillMaxSize())
+                    NekoBoxTabScreen(
+                        clones = clones,
+                        modifier = Modifier.fillMaxSize(),
+                        activityResumed = activityResumed,
+                        refreshRevision = proxyRefreshRevision
+                    )
                 }
             }
         }
@@ -2752,6 +2799,7 @@ private fun AppGridTile(
     ipv4Label: String,
     publicIpv4: String,
     proxyApplied: Boolean,
+    proxyCountry: String?,
     isBusy: Boolean,
     isEnabled: Boolean,
     modifier: Modifier = Modifier,
@@ -2778,10 +2826,12 @@ private fun AppGridTile(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
                     .padding(start = 8.dp)
                     .size(11.dp)
                     .clip(CircleShape)
@@ -2790,11 +2840,24 @@ private fun AppGridTile(
                         contentDescription = if (proxyApplied) "Proxy applied" else "Proxy not applied"
                     }
             )
-            TextButton(
-                onClick = { actionsExpanded = true },
-                enabled = isEnabled
-            ) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
-            DropdownMenu(
+            Box(modifier = Modifier.weight(1f).padding(start = 7.dp, end = 2.dp)) {
+                if (proxyCountry != null) {
+                    Text(
+                        text = proxyCountry,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ProxyCountryLime,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Box {
+                androidx.compose.material3.IconButton(
+                    onClick = { actionsExpanded = true },
+                    enabled = isEnabled,
+                    modifier = Modifier.semantics { contentDescription = "Clone actions" }
+                ) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
+                DropdownMenu(
                 expanded = actionsExpanded,
                 onDismissRequest = { actionsExpanded = false }
             ) {
@@ -2842,6 +2905,7 @@ private fun AppGridTile(
                         onDelete()
                     }
                 )
+                }
             }
         }
             Box(contentAlignment = Alignment.Center) {

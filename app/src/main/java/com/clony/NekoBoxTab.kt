@@ -3,6 +3,8 @@ package com.clony
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -56,6 +59,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.clony.ui.theme.ProxyAssignedAppCyan
+import com.clony.ui.theme.ProxyCountryGreen
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.aidl.ISagerNetService
 import io.nekohasekai.sagernet.aidl.SpeedDisplayData
@@ -70,10 +75,16 @@ import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.fmt.http.HttpBean
 import io.nekohasekai.sagernet.fmt.socks.SOCKSBean
 import io.nekohasekai.sagernet.ui.VpnRequestActivity
+import java.io.IOException
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.niunaijun.blackbox.core.network.CloneProxyConfig
+import top.niunaijun.blackbox.core.network.CloneProxyStore
 
 private data class ProxyEndpoint(
     val host: String,
@@ -84,7 +95,12 @@ private data class ProxyEndpoint(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NekoBoxTabScreen(modifier: Modifier = Modifier) {
+fun NekoBoxTabScreen(
+    clones: List<AppTile>,
+    modifier: Modifier = Modifier,
+    activityResumed: Boolean = true,
+    refreshRevision: Int = 0
+) {
     val activity = LocalContext.current as ComponentActivity
     val scope = rememberCoroutineScope()
     var proxyName by remember { mutableStateOf("") }
@@ -196,7 +212,7 @@ fun NekoBoxTabScreen(modifier: Modifier = Modifier) {
         DataStore.selectedGroup = activeGroup.id
     }
 
-    LaunchedEffect(selectedGroupId, profileRevision) {
+    LaunchedEffect(selectedGroupId, profileRevision, refreshRevision) {
         if (selectedGroupId <= 0L) return@LaunchedEffect
         isLoading = true
         profiles = withContext(Dispatchers.IO) {
@@ -204,6 +220,53 @@ fun NekoBoxTabScreen(modifier: Modifier = Modifier) {
         }
         selectedProxyId = DataStore.selectedProxy
         isLoading = false
+    }
+
+    var assignments by remember { mutableStateOf<ProxyProfileAssignments?>(null) }
+    var assignmentDialogId by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(clones, profileRevision, activityResumed, refreshRevision) {
+        if (!activityResumed) return@LaunchedEffect
+        assignments = withContext(Dispatchers.IO) {
+            val savedProfiles = SagerDatabase.proxyDao.getAll().mapNotNull { profile ->
+                runCatching { profile.id to profile.toCloneProxyConfig() }.getOrNull()
+            }.toMap()
+            val cloneConfigs = clones.mapNotNull { clone ->
+                val userId = clone.virtualUserId ?: return@mapNotNull null
+                runCatching {
+                    clone.displayName to CloneProxyStore.read(
+                        activity.applicationContext, clone.packageName, userId
+                    )
+                }.getOrNull()
+            }
+            indexProxyProfileAssignments(savedProfiles, cloneConfigs)
+        }
+    }
+
+    var countries by remember(profiles, refreshRevision) { mutableStateOf(emptyMap<Long, String?>()) }
+    LaunchedEffect(profiles, activityResumed, refreshRevision) {
+        if (!activityResumed) return@LaunchedEffect
+        val limit = Semaphore(3)
+        coroutineScope {
+            profiles.filter { it.id !in countries }.forEach { profile ->
+                launch {
+                    val config = runCatching { profile.toCloneProxyConfig() }.getOrNull()
+                    val country = config?.let {
+                        limit.withPermit {
+                            withContext(Dispatchers.IO) {
+                                try {
+                                    ProxyRegionResolver.detectDisplayExit(it, UUID.randomUUID().toString()).countryName
+                                } catch (_: IOException) {
+                                    null
+                                } catch (_: SecurityException) {
+                                    null
+                                }
+                            }
+                        }
+                    }
+                    countries = countries + (profile.id to country)
+                }
+            }
+        }
     }
 
     val startService = rememberLauncherForActivityResult(
@@ -469,20 +532,21 @@ fun NekoBoxTabScreen(modifier: Modifier = Modifier) {
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        if (isSelected) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                            ) {
-                                                Text(
-                                                    "Selected",
-                                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
+                                        val country = countries[profile.id]
+                                        Text(
+                                            text = country ?: if (profile.id in countries) {
+                                                "Country unavailable"
+                                            } else {
+                                                "Checking country…"
+                                            },
+                                            modifier = Modifier.widthIn(max = 108.dp).padding(start = 6.dp),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (country != null) ProxyCountryGreen
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                         Box {
                                             IconButton(
                                                 onClick = { profileMenuId = profile.id },
@@ -517,9 +581,44 @@ fun NekoBoxTabScreen(modifier: Modifier = Modifier) {
                                             onClick = { selectProfile(profile) },
                                             enabled = !isSelected
                                         ) {
-                                            Text(if (isSelected) "Current profile" else "Select")
+                                            Text(if (isSelected) "Current" else "Select")
                                         }
-                                        Spacer(Modifier.weight(1f))
+                                        val names = assignments?.namesByProfile?.get(profile.id).orEmpty()
+                                        val ambiguous = assignments?.ambiguousProfiles?.contains(profile.id) == true
+                                        if (assignments == null) {
+                                            Text(
+                                                "Checking clones…",
+                                                Modifier.weight(1f),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        } else if (names.isNotEmpty() || ambiguous) {
+                                            TextButton(
+                                                modifier = Modifier.weight(1f),
+                                                contentPadding = PaddingValues(0.dp),
+                                                onClick = { assignmentDialogId = profile.id }
+                                            ) {
+                                                Text(
+                                                    text = if (names.isEmpty()) "Assignment unclear"
+                                                    else "Selected: ${names.joinToString()}",
+                                                    color = if (names.isNotEmpty()) ProxyAssignedAppCyan
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        } else {
+                                            Text(
+                                                "No clones",
+                                                Modifier.weight(1f),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
                                         Button(onClick = { connectProfile(profile) }) {
                                             Text(
                                                 if (serviceState.canStop && isSelected) "Disconnect"
@@ -581,6 +680,27 @@ fun NekoBoxTabScreen(modifier: Modifier = Modifier) {
                 }
             }
         }
+    }
+
+    assignmentDialogId?.let { id ->
+        AlertDialog(
+            onDismissRequest = { assignmentDialogId = null },
+            title = { Text("Assigned clones") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    assignments?.namesByProfile?.get(id).orEmpty().forEach { Text(it) }
+                    if (assignments?.ambiguousProfiles?.contains(id) == true) {
+                        Text("Some older assignments match more than one saved proxy. Reassign those clones to show them on the correct profile.")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { assignmentDialogId = null }) { Text("Close") }
+            }
+        )
     }
 
     if (showAddDialog) {

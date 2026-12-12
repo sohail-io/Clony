@@ -13,3 +13,7 @@ val MonoWhite = Color(0xFFFFFFFF)
 val MonoOnSurfaceVariant = Color(0xFFD0D0D0)
 val MonoOutline = Color(0xFF777777)
 val MonoOutlineVariant = Color(0xFF444444)
+
+internal val ProxyCountryLime = Color(0xFFB7F34A)
+internal val ProxyAssignedAppCyan = Color(0xFF4DEBFF)
+internal val ProxyCountryGreen = Color(0xFF4ADE80)
