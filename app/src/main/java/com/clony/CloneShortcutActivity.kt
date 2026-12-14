@@ -49,6 +49,13 @@ class CloneShortcutActivity : ComponentActivity() {
             return
         }
 
+        cloneLaunchBlockMessage(packageName)?.let { message ->
+            traceShortcut("blocked_unsupported_clone", packageName, userId)
+            toast(message)
+            finishShortcutActivity()
+            return
+        }
+
         lifecycleScope.launch {
             try {
                 val isValidClone = withContext(Dispatchers.IO) {

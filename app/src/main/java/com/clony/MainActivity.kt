@@ -43,7 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -606,6 +606,10 @@ class MainActivity : ComponentActivity() {
         if (busyPackageState.value != null) {
             Log.w(TRACE_TAG, "clone_open rejected reason=busy package=" + tile.packageName + " userId=" + userId +
                 " busyPackage=" + busyPackageState.value)
+            return
+        }
+        cloneLaunchBlockMessage(tile.packageName)?.let { message ->
+            showInfo(message)
             return
         }
         runCatching {
@@ -1650,13 +1654,14 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun CloneHeaderBackButton(onClick: () -> Unit) {
-    FilledIconButton(
+    IconButton(
         onClick = onClick,
         modifier = Modifier.size(48.dp)
     ) {
         Icon(
             painter = painterResource(R.drawable.ic_clone_header_back),
             contentDescription = "Back",
+            tint = Color.White,
             modifier = Modifier.size(28.dp)
         )
     }
