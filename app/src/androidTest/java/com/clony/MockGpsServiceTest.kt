@@ -3,7 +3,6 @@ package com.clony
 import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
-import android.os.Process
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -21,7 +20,7 @@ class MockGpsServiceTest {
         assumeTrue(android.os.Build.FINGERPRINT.contains("emulator") ||
             android.os.Build.MODEL.contains("sdk_gphone"))
         val ops = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-        assumeTrue(ops.checkOpNoThrow(AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), context.packageName)
+        assumeTrue(ops.checkOpNoThrow(AppOpsManager.OPSTR_MOCK_LOCATION, context.applicationInfo.uid, context.packageName)
             == AppOpsManager.MODE_ALLOWED)
         val intent = Intent(context, MockGpsService::class.java)
             .setAction("com.clony.START_GPS_TEST")

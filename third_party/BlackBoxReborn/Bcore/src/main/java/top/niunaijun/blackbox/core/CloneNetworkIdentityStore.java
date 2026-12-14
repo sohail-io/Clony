@@ -33,7 +33,8 @@ public final class CloneNetworkIdentityStore {
                 preferences.getString(prefix + "simOperatorCode", defaults.simOperatorCode),
                 preferences.getBoolean(prefix + "matchProxyRegion", defaults.matchProxyRegion),
                 preferences.getString(prefix + "proxyCountryIso", defaults.proxyCountryIso),
-                preferences.getString(prefix + "activeGps", defaults.activeGps)
+                preferences.getString(prefix + "activeGps", defaults.activeGps),
+                preferences.getString(prefix + "simIccid", defaults.simIccid)
         );
     }
 
@@ -55,7 +56,8 @@ public final class CloneNetworkIdentityStore {
                 preferences.getString(prefix + "simOperatorCode", template.simOperatorCode),
                 preferences.getBoolean(prefix + "matchProxyRegion", template.matchProxyRegion),
                 preferences.getString(prefix + "proxyCountryIso", template.proxyCountryIso),
-                preferences.getString(prefix + "activeGps", "")
+                preferences.getString(prefix + "activeGps", ""),
+                preferences.getString(prefix + "simIccid", template.simIccid)
         );
     }
 
@@ -89,7 +91,7 @@ public final class CloneNetworkIdentityStore {
                 current.simCountryIso,
                 current.simOperatorCode,
                 enabled,
-                normalized, current.activeGps
+                normalized, current.activeGps, current.simIccid
         );
         return write(context, packageName, userId, updated);
     }
@@ -105,6 +107,7 @@ public final class CloneNetworkIdentityStore {
                 .remove(prefix + "hideDnsServers")
                 .remove(prefix + "simulateSimProfile")
                 .remove(prefix + "simPhoneNumber")
+                .remove(prefix + "simIccid")
                 .remove(prefix + "simCarrierName")
                 .remove(prefix + "activeGps")
                 .remove(prefix + "simCountryIso")
@@ -131,6 +134,7 @@ public final class CloneNetworkIdentityStore {
                 .putBoolean(prefix + "hideDnsServers", options.hideDnsServers)
                 .putBoolean(prefix + "simulateSimProfile", options.simulateSimProfile)
                 .putString(prefix + "simPhoneNumber", options.simPhoneNumber)
+                .putString(prefix + "simIccid", options.simIccid)
                 .putString(prefix + "simCarrierName", options.simCarrierName)
                 .putString(prefix + "activeGps", options.activeGps)
                 .putString(prefix + "simCountryIso", options.simCountryIso)
@@ -159,6 +163,7 @@ public final class CloneNetworkIdentityStore {
         public final boolean hideDnsServers;
         public final boolean simulateSimProfile;
         public final String simPhoneNumber;
+        public final String simIccid;
         public final String simCarrierName;
         public final String simCountryIso;
         public final String simOperatorCode;
@@ -200,6 +205,27 @@ public final class CloneNetworkIdentityStore {
                 String proxyCountryIso,
                 String activeGps
         ) {
+            this(changeTelephonyIds, hideSimOperatorInfo, changeWifiMac, hideWifiInfo, hideDnsServers,
+                    simulateSimProfile, simPhoneNumber, simCarrierName, simCountryIso, simOperatorCode,
+                    matchProxyRegion, proxyCountryIso, activeGps, "");
+        }
+
+        public Options(
+                boolean changeTelephonyIds,
+                boolean hideSimOperatorInfo,
+                boolean changeWifiMac,
+                boolean hideWifiInfo,
+                boolean hideDnsServers,
+                boolean simulateSimProfile,
+                String simPhoneNumber,
+                String simCarrierName,
+                String simCountryIso,
+                String simOperatorCode,
+                boolean matchProxyRegion,
+                String proxyCountryIso,
+                String activeGps,
+                String simIccid
+        ) {
             this.activeGps = activeGps == null ? "" : activeGps;
             this.changeTelephonyIds = changeTelephonyIds;
             this.hideSimOperatorInfo = hideSimOperatorInfo;
@@ -208,6 +234,7 @@ public final class CloneNetworkIdentityStore {
             this.hideDnsServers = hideDnsServers;
             this.simulateSimProfile = simulateSimProfile;
             this.simPhoneNumber = simPhoneNumber == null ? "" : simPhoneNumber;
+            this.simIccid = simIccid == null ? "" : simIccid;
             this.simCarrierName = simCarrierName == null ? "" : simCarrierName;
             this.simCountryIso = simCountryIso == null ? "" : simCountryIso;
             this.simOperatorCode = simOperatorCode == null ? "" : simOperatorCode;

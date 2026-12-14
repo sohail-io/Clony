@@ -3,13 +3,13 @@ package com.clony
 import android.app.Application
 import android.app.Activity
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.net.Uri
-import android.os.IBinder
-import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
 import android.view.View
@@ -17,12 +17,17 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.webkit.CookieManager
 import android.webkit.WebView
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
 import com.clony.proxyengine.NekoProxyEngine
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.app.BActivityThread
+import top.niunaijun.blackbox.fake.service.IWindowSessionProxy
 import top.niunaijun.blackbox.app.configuration.AppLifecycleCallback
 import top.niunaijun.blackbox.app.configuration.ClientConfiguration
 import top.niunaijun.blackbox.utils.VirtualRuntimeTrace
@@ -117,25 +122,153 @@ private fun logVirtualActivity(event: String, activity: Activity) {
 
 private object RecaptchaWebCompatibility {
     private val layoutListeners = WeakHashMap<Activity, ViewTreeObserver.OnGlobalLayoutListener>()
+    private val captchaFocusListeners = WeakHashMap<Activity, Pair<ViewTreeObserver, ViewTreeObserver.OnGlobalFocusChangeListener>>()
+    private val captchaFocusFields = WeakHashMap<Activity, EditText>()
+    private val lastCaptchaImeVisibleAt = WeakHashMap<Activity, Long>()
+    private val lastCaptchaImeWasVisible = WeakHashMap<Activity, Boolean>()
+    private val lastCaptchaFieldFocusedAt = WeakHashMap<Activity, Long>()
+    private val focusRecoveryStartedAt = WeakHashMap<Activity, Long>()
+    private val focusRecoveryAttempts = WeakHashMap<Activity, Int>()
     private val configuredWebViews: MutableSet<WebView> =
         Collections.newSetFromMap(WeakHashMap<WebView, Boolean>())
 
     fun attach(activity: Activity, packageName: String, userId: Int) {
         val decorView = activity.window?.decorView ?: return
+        Log.i("ClonyWebView", "Attach compatibility package=$packageName activity=${activity.javaClass.name}")
         if (!layoutListeners.containsKey(activity)) {
             val listener = ViewTreeObserver.OnGlobalLayoutListener {
                 configureVisibleWebViews(decorView, packageName, userId)
+                recordCaptchaImeVisibility(activity, decorView, packageName)
+                installCaptchaFocusRecovery(activity, decorView, packageName)
             }
             layoutListeners[activity] = listener
             decorView.viewTreeObserver.addOnGlobalLayoutListener(listener)
         }
         configureVisibleWebViews(decorView, packageName, userId)
+        recordCaptchaImeVisibility(activity, decorView, packageName)
+        installCaptchaFocusRecovery(activity, decorView, packageName)
     }
 
     fun detach(activity: Activity) {
-        val listener = layoutListeners.remove(activity) ?: return
-        val observer = activity.window?.decorView?.viewTreeObserver ?: return
-        if (observer.isAlive) observer.removeOnGlobalLayoutListener(listener)
+        val layoutListener = layoutListeners.remove(activity)
+        val focusListener = captchaFocusListeners.remove(activity)
+        captchaFocusFields.remove(activity)
+        if (layoutListener == null && focusListener == null) return
+        val observer = activity.window?.decorView?.viewTreeObserver
+        if (observer?.isAlive == true) {
+            layoutListener?.let(observer::removeOnGlobalLayoutListener)
+        }
+        focusListener?.let { (registeredObserver, listener) ->
+            if (registeredObserver.isAlive) registeredObserver.removeOnGlobalFocusChangeListener(listener)
+        }
+        lastCaptchaImeVisibleAt.remove(activity)
+        lastCaptchaImeWasVisible.remove(activity)
+        lastCaptchaFieldFocusedAt.remove(activity)
+        focusRecoveryStartedAt.remove(activity)
+        focusRecoveryAttempts.remove(activity)
+    }
+
+    private fun recordCaptchaImeVisibility(activity: Activity, root: View, packageName: String) {
+        if (packageName != "com.instagram.android" || findCaptchaCodeField(root) == null) return
+        val now = SystemClock.uptimeMillis()
+        val visible = ViewCompat.getRootWindowInsets(root)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+        val wasVisible = lastCaptchaImeWasVisible[activity] == true
+        if (visible) {
+            lastCaptchaImeVisibleAt[activity] = now
+        } else if (wasVisible && now - (lastCaptchaImeVisibleAt[activity] ?: 0L) <= 700L) {
+            val lastFocused = lastCaptchaFieldFocusedAt[activity] ?: 0L
+            if (now - lastFocused in 0L..1_500L) {
+                findCaptchaCodeField(root)?.let { field ->
+                    recoverCaptchaInput(activity, root, field, 500L)
+                }
+            }
+        }
+        lastCaptchaImeWasVisible[activity] = visible
+    }
+
+    private fun installCaptchaFocusRecovery(activity: Activity, root: View, packageName: String) {
+        if (packageName != "com.instagram.android") return
+        val field = findCaptchaCodeField(root) ?: return
+        if (captchaFocusFields[activity] === field && captchaFocusListeners.containsKey(activity)) return
+        val observer = root.viewTreeObserver
+        if (!observer.isAlive) return
+
+        captchaFocusListeners.remove(activity)?.let { (oldObserver, oldListener) ->
+            if (oldObserver.isAlive) oldObserver.removeOnGlobalFocusChangeListener(oldListener)
+        }
+
+        val listener = ViewTreeObserver.OnGlobalFocusChangeListener { oldFocus, newFocus ->
+            val now = SystemClock.uptimeMillis()
+            if (newFocus === field) {
+                lastCaptchaFieldFocusedAt[activity] = now
+                IWindowSessionProxy.markInstagramCaptchaFieldFocused()
+                return@OnGlobalFocusChangeListener
+            }
+            if (oldFocus !== field || now - (lastCaptchaFieldFocusedAt[activity] ?: 0L) !in 0L..1_500L) {
+                return@OnGlobalFocusChangeListener
+            }
+            if ((newFocus is EditText && newFocus !== field) || newFocus?.isClickable == true) {
+                return@OnGlobalFocusChangeListener
+            }
+            if (field.isAttachedToWindow) field.requestFocus()
+        }
+        observer.addOnGlobalFocusChangeListener(listener)
+        captchaFocusListeners[activity] = observer to listener
+        captchaFocusFields[activity] = field
+        Log.i("ClonyWebView", "Installed CAPTCHA input focus monitor activity=${activity.javaClass.name}")
+    }
+
+    private fun isCaptchaImeVisible(root: View): Boolean =
+        ViewCompat.getRootWindowInsets(root)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+
+    private fun recoverCaptchaInput(activity: Activity, root: View, field: EditText, delayMs: Long) {
+        val now = SystemClock.uptimeMillis()
+        val lastFocused = lastCaptchaFieldFocusedAt[activity] ?: return
+        if (now - lastFocused !in 0L..1_500L) return
+
+        var windowStart = focusRecoveryStartedAt[activity] ?: 0L
+        var attempts = focusRecoveryAttempts[activity] ?: 0
+        if (now - windowStart > 2_000L) {
+            windowStart = now
+            attempts = 0
+        }
+        if (attempts >= 1) return
+        focusRecoveryStartedAt[activity] = windowStart
+        focusRecoveryAttempts[activity] = attempts + 1
+
+        field.postDelayed({
+            if (activity.isFinishing || activity.isDestroyed || !field.isAttachedToWindow ||
+                isCaptchaImeVisible(root)) return@postDelayed
+            val anotherFocusedInput = findFocusedEditText(root)
+            if (anotherFocusedInput != null && anotherFocusedInput !== field) return@postDelayed
+            field.requestFocus()
+            val inputMethodManager = activity.getSystemService(Context.INPUT_METHOD_SERVICE)
+                as? InputMethodManager
+            inputMethodManager?.showSoftInput(field, InputMethodManager.SHOW_FORCED)
+            Log.i("ClonyWebView", "Restored Instagram CAPTCHA input focus after keyboard dismissal")
+        }, delayMs)
+    }
+
+    private fun findFocusedEditText(view: View): EditText? {
+        if (view is EditText && view.hasFocus()) return view
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                findFocusedEditText(view.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun findCaptchaCodeField(view: View): EditText? {
+        if (view is EditText && view.hint?.toString()?.contains("code from the image", true) == true) {
+            return view
+        }
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                findCaptchaCodeField(view.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun configureVisibleWebViews(root: View, packageName: String, userId: Int) {
@@ -298,21 +431,30 @@ class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
                             "org.chromium.chrome.browser.firstrun.FirstRunActivity" && activity !in firstRunObservers) {
                             firstRunObservers[activity] = watchChromeFirstRunCompletion(activity)
                         }
-                        if (packageName != null && activity !in gpsConnections) {
-                            val connection = object : ServiceConnection {
-                                override fun onServiceConnected(name: ComponentName, binder: IBinder) = Unit
-                                override fun onServiceDisconnected(name: ComponentName) = Unit
-                            }
-                            // A distinct binding per resumed activity also releases on guest process death.
-                            val intent = Intent(this@ClonyApplication, MockGpsService::class.java)
-                                .setData(Uri.parse("clony-gps://activity/${java.util.UUID.randomUUID()}"))
-                                .putExtra("copyPackage", packageName).putExtra("copyUser", userId)
-                            try {
-                                if (this@ClonyApplication.bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
-                                    gpsConnections[activity] = connection
+                        if (packageName != null && userId >= 0) {
+                            // Clear a legacy BlackBox-only override so location requests reach
+                            // Android's mock provider for this foreground copy.
+                            CloneSpoofLocationStore.disableVirtualOverride(packageName, userId)
+                            if (activity !in gpsConnections) {
+                                val connection = object : ServiceConnection {
+                                    override fun onServiceConnected(name: ComponentName, binder: IBinder) = Unit
+                                    override fun onServiceDisconnected(name: ComponentName) = Unit
                                 }
-                            } catch (e: RuntimeException) {
-                                Log.w(TRACE_TAG, "Could not bind the copy's GPS session", e)
+                                // A distinct binding per resumed activity also releases on guest process death.
+                                val intent = Intent(this@ClonyApplication, MockGpsService::class.java)
+                                    .setData(Uri.parse("clony-gps://activity/${java.util.UUID.randomUUID()}"))
+                                    .putExtra("copyPackage", packageName)
+                                    .putExtra("copyUser", userId)
+                                try {
+                                    if (this@ClonyApplication.bindService(
+                                            intent, connection, Context.BIND_AUTO_CREATE
+                                        )
+                                    ) {
+                                        gpsConnections[activity] = connection
+                                    }
+                                } catch (e: RuntimeException) {
+                                    Log.w(TRACE_TAG, "Could not bind the copy's GPS session", e)
+                                }
                             }
                         }
                         SimpleCrashFix.onVirtualActivityResumed(activity)
@@ -350,13 +492,17 @@ class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
             }
 
             override fun onActivityCreated(activity: Activity, savedInstanceState: android.os.Bundle?) =
-                logVirtualActivity("onCreate", activity)
+                run {
+                    attachRecaptchaCompatibilityToVirtualActivity(activity)
+                    logVirtualActivity("onCreate", activity)
+                }
 
             override fun onActivityStarted(activity: Activity) =
                 logVirtualActivity("onStart", activity)
 
             override fun onActivityResumed(activity: Activity) {
                 SimpleCrashFix.onVirtualActivityResumed(activity)
+                attachRecaptchaCompatibilityToVirtualActivity(activity)
                 logVirtualActivity("onResume", activity)
             }
 
@@ -373,6 +519,15 @@ class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
                 logVirtualActivity("onDestroy", activity)
             }
         })
+    }
+
+    private fun attachRecaptchaCompatibilityToVirtualActivity(activity: Activity) {
+        val guestPackage = BActivityThread.getAppPackageName() ?: return
+        if (guestPackage != "com.instagram.android") return
+        val userId = BActivityThread.getUserId()
+        if (CloneRecaptchaWorkaroundStore.read(this, guestPackage, userId)) {
+            RecaptchaWebCompatibility.attach(activity, guestPackage, userId)
+        }
     }
 
     override fun onCreate() {

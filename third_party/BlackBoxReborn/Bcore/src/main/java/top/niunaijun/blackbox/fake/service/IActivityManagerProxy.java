@@ -39,6 +39,7 @@ import top.niunaijun.blackbox.fake.delegate.ContentProviderDelegate;
 import top.niunaijun.blackbox.fake.delegate.InnerReceiverDelegate;
 import top.niunaijun.blackbox.fake.delegate.ServiceConnectionDelegate;
 import top.niunaijun.blackbox.fake.frameworks.BActivityManager;
+import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 import top.niunaijun.blackbox.fake.frameworks.BPackageManager;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -129,19 +130,26 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     return method.invoke(who, args);
                 }
 
+                String authority = (String) auth;
+                boolean googleProviderAuthority = authority.contains("com.google.android.gms")
+                        || authority.contains("com.android.vending")
+                        || authority.contains("com.google.android.gsf");
+                ProviderInfo virtualGoogleProvider = googleProviderAuthority
+                        ? BlackBoxCore.getBPackageManager().resolveContentProvider(
+                                authority, GET_META_DATA, BActivityThread.getUserId())
+                        : null;
+
                 if (BuildCompat.isQ()) {
                     args[1] = BlackBoxCore.getHostPkg();
                 }
 
-                if (auth.equals("settings")
+                boolean useRealProvider = auth.equals("settings")
                         || auth.equals("media")
                         || auth.equals("telephony")
-                        || ((String) auth).contains("com.google.android.gms")
-                        || ((String) auth).contains("com.android.vending")
-                        || ((String) auth).contains("com.google.android.gsf")
-                        || auth.equals("com.google.android.gms.chimera")
                         || auth.equals("com.huawei.android.launcher.settings")
-                        || auth.equals("com.hihonor.android.launcher.settings")) {
+                        || auth.equals("com.hihonor.android.launcher.settings")
+                        || (googleProviderAuthority && virtualGoogleProvider == null);
+                if (useRealProvider) {
                     if (auth.equals("media")) {
                         int userIndex = getUserIndex();
                         if (userIndex >= 0 && userIndex < args.length
@@ -159,17 +167,20 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     ContentProviderDelegate.update(content, (String) auth);
                     return content;
                 } else {
-                    
-
-                    ProviderInfo providerInfo = BlackBoxCore.getBPackageManager()
-                            .resolveContentProvider(
-                                    (String) auth, GET_META_DATA, BActivityThread.getUserId());
+                    ProviderInfo providerInfo = virtualGoogleProvider != null
+                            ? virtualGoogleProvider
+                            : BlackBoxCore.getBPackageManager().resolveContentProvider(
+                                    authority, GET_META_DATA, BActivityThread.getUserId());
                     if (providerInfo == null) {
-                        
                         return null;
                     }
 
-                    
+                    if (googleProviderAuthority) {
+                        Slog.d(TAG, "Routing Google provider authority=" + authority
+                                + " to virtual package=" + providerInfo.packageName
+                                + " userId=" + BActivityThread.getUserId());
+                    }
+
                     IBinder providerBinder = null;
                     if (BActivityThread.getAppPid() != -1) {
                         AppConfig appConfig = BlackBoxCore.getBActivityManager()
@@ -851,27 +862,37 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             }
             MethodParameterUtils.replaceLastUid(args);
             String permission = (String) args[0];
-            if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)) {
+            if (HostRuntimePermissions.isSmsPermission(permission)
+                    && !HostRuntimePermissions.isSmsPermissionRequestedByCurrentClone(permission)) {
+                return PackageManager.PERMISSION_DENIED;
+            }
+            if (HostRuntimePermissions.isHostRuntimePermission(permission)) {
+                args[0] = HostRuntimePermissions.getHostPermission(permission);
                 if (args.length > 2 && args[1] instanceof Integer
                         && ((Integer) args[1]) == android.os.Process.myPid()) {
                     args[2] = BlackBoxCore.getHostUid();
                 }
                 return method.invoke(who, args);
             }
+            if ((Manifest.permission.ACCESS_FINE_LOCATION.equals(permission)
+                    || Manifest.permission.ACCESS_COARSE_LOCATION.equals(permission))
+                    && args.length > 1
+                    && MethodParameterUtils.toInt(args[1]) == android.os.Process.myPid()
+                    && BActivityThread.getAppPackageName() != null
+                    && BLocationManager.isFakeLocationEnable()) {
+                Slog.i(TAG, "Granting virtual location permission for configured mock package="
+                        + BActivityThread.getAppPackageName() + " userId=" + BActivityThread.getUserId());
+                return PackageManager.PERMISSION_GRANTED;
+            }
             AppConfig config = BActivityThread.getAppConfig();
             int checkedUid = args.length > 2 ? MethodParameterUtils.toInt(args[2]) : -1;
             if (shouldGrantVirtualAccountManagerPermission(permission,
                     config == null ? null : config.packageName, checkedUid,
-                    android.os.Process.myUid())) {
+                    BlackBoxCore.getHostUid())) {
                 Slog.i(TAG, "virtual_permission_granted permission=" + permission
                         + " package=" + config.packageName + " userId=" + config.userId);
                 return PackageManager.PERMISSION_GRANTED;
             }
-            if (Manifest.permission.SEND_SMS.equals(permission)) {
-                return PackageManager.PERMISSION_GRANTED;
-            }
-            
-            
             if (isAudioPermission(permission)) {
                 Slog.d(TAG, "ActivityManager checkPermission: Granting audio permission: " + permission);
                 return PackageManager.PERMISSION_GRANTED;
@@ -895,23 +916,28 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 return checkInternetPermission(who, method, args);
             }
             String permission = (String) args[0];
+            if (HostRuntimePermissions.isSmsPermission(permission)
+                    && !HostRuntimePermissions.isSmsPermissionRequestedByCurrentClone(permission)) {
+                return PackageManager.PERMISSION_DENIED;
+            }
             int uidIndex = args.length > 2 && args[2] instanceof Integer ? 2 : -1;
             if (uidIndex >= 0 && args[uidIndex].equals(BlackBoxCore.getBUid())) {
                 args[uidIndex] = BlackBoxCore.getHostUid();
             }
-            if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)
+            if (HostRuntimePermissions.isHostRuntimePermission(permission)
                     && args.length > 2 && args[1] instanceof Integer
                     && ((Integer) args[1]) == android.os.Process.myPid()) {
                 args[2] = BlackBoxCore.getHostUid();
             }
-            if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)) {
+            if (HostRuntimePermissions.isHostRuntimePermission(permission)) {
+                args[0] = HostRuntimePermissions.getHostPermission(permission);
                 return method.invoke(who, args);
             }
             int checkedUid = uidIndex < 0 ? -1 : MethodParameterUtils.toInt(args[uidIndex]);
             AppConfig config = BActivityThread.getAppConfig();
             if (shouldGrantVirtualAccountManagerPermission(permission,
                     config == null ? null : config.packageName, checkedUid,
-                    android.os.Process.myUid())) {
+                    BlackBoxCore.getHostUid())) {
                 Slog.i(TAG, "virtual_permission_granted permission=" + permission
                         + " package=" + config.packageName + " userId=" + config.userId);
                 return PackageManager.PERMISSION_GRANTED;
@@ -921,10 +947,10 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     }
 
     public static boolean shouldGrantVirtualAccountManagerPermission(String permission,
-            String virtualPackage, int checkedUid, int processUid) {
+            String virtualPackage, int checkedUid, int expectedUid) {
         return Manifest.permission.ACCOUNT_MANAGER.equals(permission)
                 && "com.google.android.gms".equals(virtualPackage)
-                && checkedUid == processUid;
+                && checkedUid == expectedUid;
     }
 
     

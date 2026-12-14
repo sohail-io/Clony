@@ -16,8 +16,101 @@ private data class DeviceBuildSpec(
     val device: String,
     val board: String,
     val release: String = "14",
-    val sdkInt: Int = 34
+    val sdkInt: Int = 34,
+    val hardware: String = "",
+    val bootHardware: String = ""
 )
+
+private data class DeviceChipset(
+    val manufacturer: String,
+    val model: String,
+    val hardware: String
+)
+
+private fun DeviceBuildSpec.chipset(): DeviceChipset {
+    val normalizedBoard = board.lowercase()
+    val manufacturer = when {
+        normalizedBoard.startsWith("mt") -> "MediaTek"
+        normalizedBoard.startsWith("s5e") -> "Samsung"
+        normalizedBoard.startsWith("kirin") -> "HiSilicon"
+        normalizedBoard in setOf("gs101", "gs201", "zuma") -> "Google"
+        normalizedBoard.startsWith("sm") || normalizedBoard.startsWith("msm") ||
+            normalizedBoard.startsWith("qcm") ||
+            normalizedBoard in setOf("pineapple", "kalama", "taro", "sun") -> "Qualcomm"
+        else -> this.manufacturer
+    }
+    val model = when (normalizedBoard) {
+        "pineapple" -> "SM8650"
+        "kalama" -> "SM8550"
+        "taro" -> "SM8450"
+        "diting" -> "SM8475"
+        "sun" -> "SM8750"
+        "gs101" -> "Tensor"
+        "gs201" -> "Tensor G2"
+        "zuma" -> "Tensor G3"
+        else -> board.uppercase()
+    }
+    return DeviceChipset(
+        manufacturer = manufacturer,
+        model = model,
+        hardware = when (manufacturer) {
+            "Qualcomm" -> "qcom"
+            "Samsung" -> board
+            else -> board
+        }
+    )
+}
+
+private fun String.securityPatchFromBuildId(): String =
+    Regex("\\.(\\d{6})\\.").find(this)?.groupValues?.get(1)?.let { date ->
+        "20${date.substring(0, 2)}-${date.substring(2, 4)}-${date.substring(4, 6)}"
+    }.orEmpty()
+
+/** Fill the profile fields that can be derived from its device and build identity. */
+private fun CloneBuildProps.withTemplateValues(spec: DeviceBuildSpec, buildId: String): CloneBuildProps {
+    val chipset = spec.chipset()
+    val bootHardwareValue = spec.bootHardware.ifBlank { chipset.hardware }
+    val profileHardware = spec.hardware.ifBlank { bootHardwareValue }
+    val abiList = "arm64-v8a,armeabi-v7a,armeabi"
+    val hasSystemExt = spec.sdkInt >= 30
+    val hasDlkm = spec.sdkInt >= 30
+
+    return copy(
+        hardware = profileHardware,
+        user = "android-build",
+        sku = model,
+        odmSku = model,
+        socManufacturer = chipset.manufacturer,
+        socModel = chipset.model,
+        supportedAbis = abiList,
+        supported32BitAbis = "armeabi-v7a,armeabi",
+        supported64BitAbis = "arm64-v8a",
+        baseOs = buildId,
+        mediaPerformanceClass = "0",
+        sdkIntFull = "${spec.sdkInt}00000",
+        // These select native driver libraries installed on this device, so profiles inherit the host values.
+        hardwareEgl = "",
+        hardwareVulkan = "",
+        hardwareGralloc = "",
+        bootHardware = bootHardwareValue,
+        productSystemDevice = device,
+        productSystemName = product,
+        productSystemExtDevice = if (hasSystemExt) device else "",
+        productSystemExtName = if (hasSystemExt) product else "",
+        productProductDevice = device,
+        productProductName = product,
+        productVendorDevice = device,
+        productVendorName = product,
+        productOdmDevice = if (spec.sdkInt >= 29) device else "",
+        productOdmName = if (spec.sdkInt >= 29) product else "",
+        productSystemDlkmDevice = if (hasDlkm) device else "",
+        productSystemDlkmModel = if (hasDlkm) model else "",
+        productSystemDlkmName = if (hasDlkm) product else "",
+        productVendorDlkmDevice = if (hasDlkm) device else "",
+        productVendorDlkmModel = if (hasDlkm) model else "",
+        productVendorDlkmName = if (hasDlkm) product else ""
+    )
+}
 
 private fun DeviceBuildSpec.toProfile(index: Int): CloneBuildProfile {
     val build = when {
@@ -39,6 +132,8 @@ private fun DeviceBuildSpec.toProfile(index: Int): CloneBuildProfile {
         model = model,
         product = product,
         device = device,
+        hardware = hardware,
+        bootHardware = bootHardware,
         board = board,
         // Profile-specific modem and bootloader identifiers aren't verified.
         // Leave them blank so the editor can fill them from the real device.
@@ -50,8 +145,17 @@ private fun DeviceBuildSpec.toProfile(index: Int): CloneBuildProfile {
         time = (1735689600000L + index * 86_400_000L).toString(),
         osVersion = "",
         release = release,
-        sdkInt = sdkInt.toString()
-    )
+        sdkInt = sdkInt.toString(),
+        display = build,
+        tags = "release-keys",
+        type = "user",
+        incremental = build,
+        codename = "REL",
+        previewSdkInt = "0",
+        releaseOrCodename = release,
+        releaseOrPreviewDisplay = release,
+        securityPatch = build.securityPatchFromBuildId()
+    ).withTemplateValues(this, build)
     return CloneBuildProfile(name, "$model · Android $release test build", props)
 }
 
@@ -60,7 +164,7 @@ private val testDeviceBuildSpecs = listOf(
     DeviceBuildSpec("Samsung Galaxy S23 Ultra", "samsung", "samsung", "SM-S918B", "dm3qxxx", "dm3q", "kalama", "14", 34),
     DeviceBuildSpec("Samsung Galaxy A55 5G", "samsung", "samsung", "SM-A556B", "a55x", "a55x", "s5e8845", "14", 34),
     DeviceBuildSpec("Google Pixel 9 Pro XL", "Google", "google", "GZC4K", "komodo", "komodo", "zuma", "15", 35),
-    DeviceBuildSpec("Google Pixel 8 Pro", "Google", "google", "GC3VE", "husky", "husky", "gs201", "15", 35),
+    DeviceBuildSpec("Google Pixel 8 Pro", "Google", "google", "GC3VE", "husky", "husky", "gs201", "15", 35, hardware = "husky", bootHardware = "husky"),
     DeviceBuildSpec("Google Pixel 7 Pro", "Google", "google", "GE2AE", "cheetah", "cheetah", "gs201", "14", 34),
     DeviceBuildSpec("OnePlus 12", "OnePlus", "OnePlus", "CPH2573", "waffle", "waffle", "pineapple", "15", 35),
     DeviceBuildSpec("OnePlus 11", "OnePlus", "OnePlus", "CPH2449", "salami", "salami", "taro", "14", 34),
@@ -159,7 +263,7 @@ private val testDeviceBuildSpecs = listOf(
     DeviceBuildSpec("Samsung Galaxy S24 Ultra", "samsung", "samsung", "SM-S928B", "e3qxxx", "e3q", "pineapple", "16", 36),
     DeviceBuildSpec("Samsung Galaxy S23 Ultra", "samsung", "samsung", "SM-S918B", "dm3qxxx", "dm3q", "kalama", "16", 36),
     DeviceBuildSpec("Google Pixel 9 Pro XL", "Google", "google", "GZC4K", "komodo", "komodo", "zuma", "16", 36),
-    DeviceBuildSpec("Google Pixel 8 Pro", "Google", "google", "GC3VE", "husky", "husky", "gs201", "16", 36),
+    DeviceBuildSpec("Google Pixel 8 Pro", "Google", "google", "GC3VE", "husky", "husky", "gs201", "16", 36, hardware = "husky", bootHardware = "husky"),
     DeviceBuildSpec("OnePlus 12", "OnePlus", "OnePlus", "CPH2573", "waffle", "waffle", "pineapple", "16", 36),
     DeviceBuildSpec("Xiaomi 14", "Xiaomi", "Xiaomi", "23127PN0CG", "houji", "houji", "pineapple", "16", 36),
     DeviceBuildSpec("Motorola Edge 50 Pro", "Motorola", "motorola", "XT2403-4", "manaus", "manaus", "sm8635", "16", 36),
@@ -170,7 +274,7 @@ private val testDeviceBuildSpecs = listOf(
     DeviceBuildSpec("Samsung Galaxy S24 Ultra", "samsung", "samsung", "SM-S928B", "e3qxxx", "e3q", "pineapple", "17", 37),
     DeviceBuildSpec("Samsung Galaxy S23 Ultra", "samsung", "samsung", "SM-S918B", "dm3qxxx", "dm3q", "kalama", "17", 37),
     DeviceBuildSpec("Google Pixel 9 Pro XL", "Google", "google", "GZC4K", "komodo", "komodo", "zuma", "17", 37),
-    DeviceBuildSpec("Google Pixel 8 Pro", "Google", "google", "GC3VE", "husky", "husky", "gs201", "17", 37),
+    DeviceBuildSpec("Google Pixel 8 Pro", "Google", "google", "GC3VE", "husky", "husky", "gs201", "17", 37, hardware = "husky", bootHardware = "husky"),
     DeviceBuildSpec("OnePlus 13", "OnePlus", "OnePlus", "CPH2653", "dodge", "dodge", "sun", "17", 37),
     DeviceBuildSpec("Xiaomi 14 Ultra", "Xiaomi", "Xiaomi", "24030PN60G", "aurora", "aurora", "pineapple", "17", 37),
     DeviceBuildSpec("Motorola Edge 50 Ultra", "Motorola", "motorola", "XT2401-1", "aito", "aito", "sm8650", "17", 37),
@@ -185,10 +289,22 @@ private val testDeviceProfiles = testDeviceBuildSpecs.mapIndexed { index, spec -
     spec.toProfile(index + 1)
 }
 
-private val nubiaZ17StockProfile = CloneBuildProfile(
-    name = "Nubia Z17",
-    summary = "NX563J · Android 9 stock build sample",
-    props = CloneBuildProps(
+private val nubiaZ17StockProfile = run {
+    val spec = DeviceBuildSpec(
+        name = "Nubia Z17",
+        manufacturer = "nubia",
+        brand = "nubia",
+        model = "NX563J",
+        product = "NX563J",
+        device = "NX563J",
+        board = "msm8998",
+        release = "9",
+        sdkInt = 28,
+        hardware = "msm8998",
+        bootHardware = "qcom"
+    )
+    val buildId = "PKQ1.181021.001"
+    val props = CloneBuildProps(
         deviceName = "Nubia Z17",
         manufacturer = "nubia",
         brand = "nubia",
@@ -198,14 +314,24 @@ private val nubiaZ17StockProfile = CloneBuildProfile(
         board = "msm8998",
         radio = "MPSS.AT.2.0.c2-M8998",
         bootloader = "NUBIA_NX563J",
-        fingerprint = "nubia/NX563J/NX563J:9/PKQ1.181021.001/eng.nubia.20191015.204132:user/release-keys",
-        build = "PKQ1.181021.001",
+        fingerprint = "nubia/NX563J/NX563J:9/$buildId/eng.nubia.20191015.204132:user/release-keys",
+        build = buildId,
         host = "",
         time = "1571172092000",
         osVersion = "",
         release = "9",
-        sdkInt = "28"
-    )
-)
+        sdkInt = "28",
+        display = buildId,
+        tags = "release-keys",
+        type = "user",
+        incremental = buildId,
+        codename = "REL",
+        previewSdkInt = "0",
+        releaseOrCodename = "9",
+        releaseOrPreviewDisplay = "9",
+        securityPatch = buildId.securityPatchFromBuildId()
+    ).withTemplateValues(spec, buildId)
+    CloneBuildProfile("Nubia Z17", "NX563J · Android 9 stock build sample", props)
+}
 
 internal val cloneBuildProfiles: List<CloneBuildProfile> = testDeviceProfiles + nubiaZ17StockProfile

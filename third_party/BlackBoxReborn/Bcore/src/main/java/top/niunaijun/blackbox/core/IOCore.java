@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Environment;
 import android.os.Process;
+import android.telephony.TelephonyManager;
 import android.text.TextUtils;
 import android.util.Log;
 
@@ -18,6 +19,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -39,6 +41,9 @@ public class IOCore {
     private static final IOCore sIOCore = new IOCore();
     private static final TrieTree mTrieTree = new TrieTree();
     private static final TrieTree sBlackTree = new TrieTree();
+    private static final Object MEDIA_PATH_LOCK = new Object();
+    private static final int MAX_MEDIA_STORE_PATHS = 8192;
+    private static final LinkedHashSet<String> sMediaStorePaths = new LinkedHashSet<>();
     private final Map<String, String> mRedirectMap = new LinkedHashMap<>();
 
     private static final Map<String, Map<String, String>> sCachePackageRedirect = new HashMap<>();
@@ -70,6 +75,29 @@ public class IOCore {
         if (TextUtils.isEmpty(path))
             return;
         sBlackTree.add(path);
+    }
+
+    public void clearMediaStorePaths() {
+        synchronized (MEDIA_PATH_LOCK) {
+            sMediaStorePaths.clear();
+        }
+    }
+
+    public void registerMediaStorePath(String path) {
+        if (TextUtils.isEmpty(path) || !path.startsWith("/")) return;
+        synchronized (MEDIA_PATH_LOCK) {
+            sMediaStorePaths.add(path);
+            while (sMediaStorePaths.size() > MAX_MEDIA_STORE_PATHS) {
+                sMediaStorePaths.remove(sMediaStorePaths.iterator().next());
+            }
+        }
+    }
+
+    public boolean isMediaStorePath(String path) {
+        if (TextUtils.isEmpty(path)) return false;
+        synchronized (MEDIA_PATH_LOCK) {
+            return sMediaStorePaths.contains(path);
+        }
     }
 
     public String redirectPath(String path) {
@@ -123,6 +151,7 @@ public class IOCore {
     
 
     public void enableRedirect(Context context) {
+        clearMediaStorePaths();
         Map<String, String> rule = new LinkedHashMap<>();
         Set<String> blackRule = new HashSet<>();
         String packageName = context.getPackageName();
@@ -137,7 +166,38 @@ public class IOCore {
                     + " proxy_country=" + (networkOptions.matchProxyRegion ? networkOptions.proxyCountryIso : "none"));
         }
         NativeCore.setHideCpuGpuInfo(hardwareOptions.hideCpuGpuInfo);
-        NativeCore.setHideSimOperatorInfo(networkOptions.hideSimOperatorInfo);
+        boolean hasSimCountry = networkOptions.simulateSimProfile
+                && networkOptions.simCountryIso.matches("(?i)[a-z]{2}");
+        boolean hasSimCarrier = networkOptions.simCarrierName != null
+                && !networkOptions.simCarrierName.trim().isEmpty()
+                && networkOptions.simOperatorCode != null
+                && networkOptions.simOperatorCode.matches("[0-9]{5,6}");
+        int simPropertySlotCount = 1;
+        try {
+            TelephonyManager telephonyManager = context.getSystemService(TelephonyManager.class);
+            if (telephonyManager != null) {
+                simPropertySlotCount = Math.max(1, Math.min(4, telephonyManager.getPhoneCount()));
+            }
+        } catch (RuntimeException ignored) {
+            // Single-slot fallback still supports the standard primary phone ID.
+        }
+        boolean simIdentityApplied = NativeCore.setSimOperatorIdentity(
+                hasSimCountry,
+                simPropertySlotCount,
+                hasSimCarrier ? networkOptions.simCarrierName.trim() : "",
+                hasSimCountry ? networkOptions.simCountryIso.trim().toLowerCase(java.util.Locale.ROOT) : "",
+                hasSimCarrier ? networkOptions.simOperatorCode.trim() : "");
+        if (!simIdentityApplied) {
+            Log.w("ClonyCloneIdentity", "event=sim_property_identity_apply_failed package="
+                    + packageName + " userId=" + BlackBoxCore.getUserId());
+        } else if (hasSimCountry) {
+            Log.i("ClonyCloneIdentity", "event=sim_property_identity_applied package="
+                    + packageName + " userId=" + BlackBoxCore.getUserId()
+                    + " carrier_profile=" + hasSimCarrier + " property_slots=" + simPropertySlotCount);
+        }
+        // A selected profile takes precedence over the older option that blanks
+        // the device's carrier properties. The profile handles those values itself.
+        NativeCore.setHideSimOperatorInfo(networkOptions.hideSimOperatorInfo && !hasSimCountry);
 
         try {
             ApplicationInfo packageInfo = BlackBoxCore.getBPackageManager().getApplicationInfo(packageName, PackageManager.GET_META_DATA, BlackBoxCore.getUserId());

@@ -24,6 +24,7 @@ import top.niunaijun.blackbox.utils.Slog;
 
 public class ITelephonyManagerProxy extends BinderInvocationStub {
     public static final String TAG = "ITelephonyManagerProxy";
+    private static final Object NO_SIM_OVERRIDE = new Object();
 
     public ITelephonyManagerProxy() {
         super(BRServiceManager.get().getService(Context.TELEPHONY_SERVICE));
@@ -43,6 +44,32 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     @Override
     public boolean isBadEnv() {
         return false;
+    }
+
+    @Override
+    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        Object simulated = simulatedTelephonyValue(method, identityOptions());
+        return simulated == NO_SIM_OVERRIDE
+                ? super.invoke(proxy, method, args)
+                : simulated;
+    }
+
+    private static Object simulatedTelephonyValue(
+            Method method, CloneNetworkIdentityStore.Options options) {
+        if (!isSimProfileActive(options)) return NO_SIM_OVERRIDE;
+        String name = method.getName().toLowerCase(java.util.Locale.ROOT);
+        if (method.getReturnType() == int.class || method.getReturnType() == Integer.class) {
+            if (name.contains("phonetype")) return TelephonyManager.PHONE_TYPE_GSM;
+            if (name.contains("networksupport") || name.contains("networktype")) {
+                return TelephonyManager.NETWORK_TYPE_LTE;
+            }
+            if (name.contains("datastate")) return TelephonyManager.DATA_CONNECTED;
+        }
+        if ((method.getReturnType() == boolean.class || method.getReturnType() == Boolean.class)
+                && name.contains("roaming")) {
+            return false;
+        }
+        return NO_SIM_OVERRIDE;
     }
 
     @ProxyMethod("getDeviceId")
@@ -164,7 +191,7 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
 
     static boolean shouldSuppressPhoneNumber(CloneNetworkIdentityStore.Options options) {
         return !isSimProfileActive(options) && options != null
-                && (options.hideSimOperatorInfo || options.matchProxyRegion);
+                && (isCountryOnlyProfile(options) || options.hideSimOperatorInfo || options.matchProxyRegion);
     }
 
     static boolean isCountryOnlyProfile(CloneNetworkIdentityStore.Options options) {
@@ -186,10 +213,22 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
 
     static String simulatedPhoneNumber(CloneNetworkIdentityStore.Options options) {
         if (!isSimProfileActive(options)) return null;
+        String savedNumber = options.simPhoneNumber.trim();
+        if (savedNumber.matches("\\+[1-9][0-9]{7,14}")) return savedNumber;
         String generatedNumber = VirtualDeviceIdentity.getProfilePhoneNumber(
                 BlackBoxCore.getContext(), BActivityThread.getAppPackageName(),
                 BActivityThread.getUserId(), options.simCountryIso);
         return generatedNumber == null ? "" : generatedNumber;
+    }
+
+    /** Returns the configured ICCID, or a stable synthetic value unique to this copy. */
+    static String simulatedIccid(CloneNetworkIdentityStore.Options options) {
+        if (!isSimProfileActive(options)) return null;
+        String configured = options.simIccid.trim();
+        if (configured.matches("[0-9]{19,20}")) return configured;
+        return VirtualDeviceIdentity.getProfileIccid(
+                BlackBoxCore.getContext(), BActivityThread.getAppPackageName(),
+                BActivityThread.getUserId(), options.simOperatorCode);
     }
 
     static CloneNetworkIdentityStore.Options identityOptions() {
@@ -213,6 +252,14 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
     ) {
         if (options == null || methodName == null) return null;
         String normalizedMethod = methodName.toLowerCase(java.util.Locale.ROOT);
+        if (isCountryOnlyProfile(options)) {
+            if (normalizedMethod.contains("countryiso")) {
+                return options.simCountryIso.toLowerCase(java.util.Locale.ROOT);
+            }
+            if (normalizedMethod.contains("operator") || normalizedMethod.contains("serviceprovider")) {
+                return "";
+            }
+        }
         // A user-selected SIM profile is explicit and takes precedence over
         // proxy-country matching and the old redaction option for these values.
         if (isSimProfileActive(options)) {

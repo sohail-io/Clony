@@ -1,5 +1,6 @@
 package top.niunaijun.blackbox.fake.service;
 
+import android.Manifest;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -25,6 +26,7 @@ import black.android.content.pm.BRPackageManager;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
+import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 import top.niunaijun.blackbox.fake.FakeCore;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -41,6 +43,15 @@ import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
 
 public class IPackageManagerProxy extends BinderInvocationStub {
     public static final String TAG = "PackageManagerStub";
+
+    private static boolean shouldGrantMockLocationPermission(String permission, String packageName) {
+        String currentPackage = BActivityThread.getAppPackageName();
+        return (Manifest.permission.ACCESS_FINE_LOCATION.equals(permission)
+                || Manifest.permission.ACCESS_COARSE_LOCATION.equals(permission))
+                && currentPackage != null
+                && currentPackage.equals(packageName)
+                && BLocationManager.isFakeLocationEnable();
+    }
 
     public IPackageManagerProxy() {
         super(BRActivityThread.get().sPackageManager().asBinder());
@@ -216,7 +227,7 @@ public class IPackageManagerProxy extends BinderInvocationStub {
                 if (packageInfo.requestedPermissions != null && packageInfo.requestedPermissionsFlags != null) {
                     for (int i = 0; i < packageInfo.requestedPermissions.length; i++) {
                         String perm = packageInfo.requestedPermissions[i];
-                        if (HostRuntimePermissions.isCaptureOrMediaPermission(perm)) {
+                        if (HostRuntimePermissions.isHostRuntimePermission(perm)) {
                             if (BlackBoxCore.getContext().checkSelfPermission(perm)
                                     == PackageManager.PERMISSION_GRANTED) {
                                 packageInfo.requestedPermissionsFlags[i] |= PackageInfo.REQUESTED_PERMISSION_GRANTED;
@@ -608,7 +619,16 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String permission = (String) args[0];
             String packageName = (String) args[1];
-            if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)) {
+            if (HostRuntimePermissions.isSmsPermission(permission)
+                    && !HostRuntimePermissions.isSmsPermissionRequestedByCurrentClone(permission)) {
+                return PackageManager.PERMISSION_DENIED;
+            }
+            if (shouldGrantMockLocationPermission(permission, packageName)) {
+                Slog.i(TAG, "Granting virtual location permission for configured mock to " + packageName);
+                return PackageManager.PERMISSION_GRANTED;
+            }
+            if (HostRuntimePermissions.isHostRuntimePermission(permission)) {
+                args[0] = HostRuntimePermissions.getHostPermission(permission);
                 HostRuntimePermissions.rewriteCurrentClonePackage(args);
                 return method.invoke(who, args);
             }
@@ -642,7 +662,16 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String permission = (String) args[0];
             String packageName = (String) args[1];
-            if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)) {
+            if (HostRuntimePermissions.isSmsPermission(permission)
+                    && !HostRuntimePermissions.isSmsPermissionRequestedByCurrentClone(permission)) {
+                return PackageManager.PERMISSION_DENIED;
+            }
+            if (shouldGrantMockLocationPermission(permission, packageName)) {
+                Slog.i(TAG, "Granting virtual location permission for configured mock to " + packageName);
+                return PackageManager.PERMISSION_GRANTED;
+            }
+            if (HostRuntimePermissions.isHostRuntimePermission(permission)) {
+                args[0] = HostRuntimePermissions.getHostPermission(permission);
                 HostRuntimePermissions.rewriteCurrentClonePackage(args);
                 return method.invoke(who, args);
             }
@@ -676,7 +705,12 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String permission = (String) args[0];
             String packageName = (String) args[1];
-            if (HostRuntimePermissions.isCaptureOrMediaPermission(permission)) {
+            if (HostRuntimePermissions.isSmsPermission(permission)
+                    && !HostRuntimePermissions.isSmsPermissionRequestedByCurrentClone(permission)) {
+                return false;
+            }
+            if (HostRuntimePermissions.isHostRuntimePermission(permission)) {
+                args[0] = HostRuntimePermissions.getHostPermission(permission);
                 HostRuntimePermissions.rewriteCurrentClonePackage(args);
                 return method.invoke(who, args);
             }
@@ -710,13 +744,12 @@ public class IPackageManagerProxy extends BinderInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String[] permissions = (String[]) args[0];
             String packageName = (String) args[1];
-            
-            
-            
             if (permissions != null) {
                 Slog.d(TAG, "RequestPermissions: Allowing permission request flow for: " + java.util.Arrays.toString(permissions));
             }
-            
+            if ("com.instagram.android".equals(BActivityThread.getAppPackageName())) {
+                HostRuntimePermissions.rewriteCurrentClonePackage(args);
+            }
             return method.invoke(who, args);
         }
     }

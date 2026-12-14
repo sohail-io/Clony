@@ -98,6 +98,35 @@ internal object ProxyRegionResolver {
         }
     }
 
+    /** A display-only lookup. IP and country must come from the same reply
+     * so a rotating proxy cannot pair one exit's IP with another's country. */
+    @Throws(IOException::class)
+    fun detectDisplayExit(config: CloneProxyConfig, traceId: String): ProxyDisplayExit {
+        if (config.type != 1 && config.type != 2) throw IOException("No supported proxy applied.")
+        val endpoint = config.resolvedHost.ifEmpty { config.host }
+        val addresses = InetAddress.getAllByName(endpoint).distinctBy(InetAddress::getHostAddress)
+        var lastError: IOException? = null
+        for (address in addresses) {
+            try {
+                Socket(java.net.Proxy.NO_PROXY).use { tunnel ->
+                    tunnel.connect(InetSocketAddress(address, config.port), CONNECT_TIMEOUT_MS)
+                    tunnel.soTimeout = READ_TIMEOUT_MS
+                    when (config.type) {
+                        1 -> connectSocks5(tunnel, config, traceId, GEO_HOST, GEO_PORT, "display_stage")
+                        2 -> connectHttp(tunnel, config, traceId, GEO_HOST, GEO_PORT, "display_stage")
+                    }
+                    val payload = requestGeoFields(tunnel, traceId, "success,ip,country_code")
+                    val ip = payload.optString("ip").trim()
+                    if (!isIpv4Address(ip)) throw IOException("Proxy country lookup did not return an IPv4 address.")
+                    return ProxyDisplayExit(ip, proxyCountryDisplayName(payload.optString("country_code")))
+                }
+            } catch (error: IOException) {
+                lastError = error
+            }
+        }
+        throw lastError ?: IOException("Proxy hostname returned no usable addresses.")
+    }
+
     @Throws(IOException::class)
     fun detectRegion(config: CloneProxyConfig, traceId: String): ProxyGeoRegion {
         if (config.type != 1 && config.type != 2) {
@@ -301,6 +330,20 @@ internal object ProxyRegionResolver {
     }
 
     private fun requestRegion(tunnel: Socket, traceId: String): ProxyGeoRegion {
+        val payload = requestGeoFields(tunnel, traceId, "success,country_code,latitude,longitude")
+        val countryIso = payload.optString("country_code", "").trim().uppercase(Locale.ROOT)
+        if (!countryIso.matches(Regex("[A-Z]{2}"))) throw IOException("Region lookup returned an invalid country code.")
+        val latitude = payload.optDouble("latitude", Double.NaN)
+        val longitude = payload.optDouble("longitude", Double.NaN)
+        if (!latitude.isFinite() || latitude !in -90.0..90.0 ||
+            !longitude.isFinite() || longitude !in -180.0..180.0
+        ) {
+            throw IOException("Region lookup did not return valid proxy location coordinates.")
+        }
+        return ProxyGeoRegion(countryIso.lowercase(Locale.ROOT), latitude, longitude)
+    }
+
+    private fun requestGeoFields(tunnel: Socket, traceId: String, fields: String): JSONObject {
         val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
             .createSocket(tunnel, GEO_HOST, GEO_PORT, true) as SSLSocket
         tls.soTimeout = READ_TIMEOUT_MS
@@ -310,7 +353,7 @@ internal object ProxyRegionResolver {
         traceStage(traceId, "tls_handshake") { tls.startHandshake() }
 
         tls.use { secureSocket ->
-            val request = "GET /?fields=success,country_code,latitude,longitude HTTP/1.1\r\n" +
+            val request = "GET /?fields=$fields HTTP/1.1\r\n" +
                 "Host: $GEO_HOST\r\n" +
                 "User-Agent: Clony/1.0\r\n" +
                 "Accept: application/json\r\n" +
@@ -329,16 +372,7 @@ internal object ProxyRegionResolver {
                 throw IOException("Region lookup returned invalid data.", error)
             }
             if (!payload.optBoolean("success", false)) throw IOException("Region lookup did not return a country.")
-            val countryIso = payload.optString("country_code", "").trim().uppercase(Locale.ROOT)
-            if (!countryIso.matches(Regex("[A-Z]{2}"))) throw IOException("Region lookup returned an invalid country code.")
-            val latitude = payload.optDouble("latitude", Double.NaN)
-            val longitude = payload.optDouble("longitude", Double.NaN)
-            if (!latitude.isFinite() || latitude !in -90.0..90.0 ||
-                !longitude.isFinite() || longitude !in -180.0..180.0
-            ) {
-                throw IOException("Region lookup did not return valid proxy location coordinates.")
-            }
-            return ProxyGeoRegion(countryIso.lowercase(Locale.ROOT), latitude, longitude)
+            return payload
         }
     }
 

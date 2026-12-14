@@ -34,7 +34,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
+import java.util.UUID
 import top.niunaijun.blackbox.core.CloneBuildPropsStore
+
+private fun String.defaultIfBlankWhen(enabled: Boolean, defaultValue: () -> String): String =
+    if (enabled) ifBlank(defaultValue) else this
 
 internal data class CloneBuildProps(
     val deviceName: String = "",
@@ -52,7 +56,51 @@ internal data class CloneBuildProps(
     val time: String = "",
     val osVersion: String = "",
     val release: String = "",
-    val sdkInt: String = ""
+    val sdkInt: String = "",
+    val hardware: String = "",
+    val display: String = "",
+    val tags: String = "",
+    val type: String = "",
+    val user: String = "",
+    val sku: String = "",
+    val odmSku: String = "",
+    val socManufacturer: String = "",
+    val socModel: String = "",
+    val supportedAbis: String = "",
+    val supported32BitAbis: String = "",
+    val supported64BitAbis: String = "",
+    val baseOs: String = "",
+    val codename: String = "",
+    val incremental: String = "",
+    val previewSdkInt: String = "",
+    val securityPatch: String = "",
+    val mediaPerformanceClass: String = "",
+    val releaseOrCodename: String = "",
+    val releaseOrPreviewDisplay: String = "",
+    val sdkIntFull: String = "",
+    val hardwareEgl: String = "",
+    val hardwareVulkan: String = "",
+    val hardwareGralloc: String = "",
+    val bootHardware: String = "",
+    val serial: String = "",
+    val strongboxManufacturer: String = "",
+    val strongboxModel: String = "",
+    val productSystemDevice: String = "",
+    val productSystemName: String = "",
+    val productSystemExtDevice: String = "",
+    val productSystemExtName: String = "",
+    val productProductDevice: String = "",
+    val productProductName: String = "",
+    val productVendorDevice: String = "",
+    val productVendorName: String = "",
+    val productOdmDevice: String = "",
+    val productOdmName: String = "",
+    val productSystemDlkmDevice: String = "",
+    val productSystemDlkmModel: String = "",
+    val productSystemDlkmName: String = "",
+    val productVendorDlkmDevice: String = "",
+    val productVendorDlkmModel: String = "",
+    val productVendorDlkmName: String = ""
 ) {
     val overrideCount: Int
         get() = toValues().count(String::isNotBlank)
@@ -73,29 +121,123 @@ internal data class CloneBuildProps(
         time,
         osVersion,
         release,
-        sdkInt
+        sdkInt,
+        hardware,
+        display,
+        tags,
+        type,
+        user,
+        sku,
+        odmSku,
+        socManufacturer,
+        socModel,
+        supportedAbis,
+        supported32BitAbis,
+        supported64BitAbis,
+        baseOs,
+        codename,
+        incremental,
+        previewSdkInt,
+        securityPatch,
+        mediaPerformanceClass,
+        releaseOrCodename,
+        releaseOrPreviewDisplay,
+        sdkIntFull,
+        hardwareEgl,
+        hardwareVulkan,
+        hardwareGralloc,
+        bootHardware,
+        serial,
+        strongboxManufacturer,
+        strongboxModel,
+        productSystemDevice,
+        productSystemName,
+        productSystemExtDevice,
+        productSystemExtName,
+        productProductDevice,
+        productProductName,
+        productVendorDevice,
+        productVendorName,
+        productOdmDevice,
+        productOdmName,
+        productSystemDlkmDevice,
+        productSystemDlkmModel,
+        productSystemDlkmName,
+        productVendorDlkmDevice,
+        productVendorDlkmModel,
+        productVendorDlkmName
     )
 
-    fun normalized(): CloneBuildProps = copy(
-        deviceName = deviceName.trim(),
-        manufacturer = manufacturer.trim(),
-        brand = brand.trim(),
-        model = model.trim(),
-        product = product.trim(),
-        device = device.trim(),
-        board = board.trim(),
-        radio = radio.trim(),
-        bootloader = bootloader.trim(),
-        fingerprint = fingerprint.trim(),
-        build = build.trim(),
-        host = host.trim(),
-        time = time.trim(),
-        osVersion = osVersion.trim(),
-        release = release.trim(),
-        sdkInt = sdkInt.trim()
-    )
+    fun normalized(): CloneBuildProps {
+        val sharedModel = model.trim().ifBlank { deviceName.trim() }
+        return copy(
+            deviceName = deviceName.trim(),
+            manufacturer = manufacturer.trim(),
+            brand = brand.trim(),
+            model = model.trim(),
+            product = product.trim(),
+            device = device.trim(),
+            board = board.trim(),
+            radio = radio.trim(),
+            bootloader = bootloader.trim(),
+            fingerprint = fingerprint.trim(),
+            build = build.trim(),
+            host = host.trim(),
+            time = time.trim(),
+            osVersion = osVersion.trim(),
+            release = release.trim(),
+            sdkInt = sdkInt.trim(),
+            hardware = hardware.trim(),
+            display = display.trim(),
+            tags = tags.trim(),
+            type = type.trim(),
+            user = user.trim(),
+            sku = sku.trim(),
+            odmSku = odmSku.trim(),
+            socManufacturer = socManufacturer.trim(),
+            socModel = socModel.trim(),
+            supportedAbis = supportedAbis.trim(),
+            supported32BitAbis = supported32BitAbis.trim(),
+            supported64BitAbis = supported64BitAbis.trim(),
+            baseOs = baseOs.trim(),
+            codename = codename.trim(),
+            incremental = incremental.trim(),
+            previewSdkInt = previewSdkInt.trim(),
+            securityPatch = securityPatch.trim(),
+            mediaPerformanceClass = mediaPerformanceClass.trim(),
+            releaseOrCodename = releaseOrCodename.trim(),
+            releaseOrPreviewDisplay = releaseOrPreviewDisplay.trim(),
+            sdkIntFull = sdkIntFull.trim(),
+            hardwareEgl = hardwareEgl.trim(),
+            hardwareVulkan = hardwareVulkan.trim(),
+            hardwareGralloc = hardwareGralloc.trim(),
+            bootHardware = bootHardware.trim(),
+            serial = serial.trim(),
+            strongboxManufacturer = strongboxManufacturer.trim(),
+            strongboxModel = strongboxModel.trim(),
+            productSystemDevice = productSystemDevice.trim(),
+            productSystemName = productSystemName.trim(),
+            productSystemExtDevice = productSystemExtDevice.trim(),
+            productSystemExtName = productSystemExtName.trim(),
+            productProductDevice = productProductDevice.trim(),
+            productProductName = productProductName.trim(),
+            productVendorDevice = productVendorDevice.trim(),
+            productVendorName = productVendorName.trim(),
+            productOdmDevice = productOdmDevice.trim(),
+            productOdmName = productOdmName.trim(),
+            productSystemDlkmDevice = productSystemDlkmDevice.trim(),
+            productSystemDlkmModel = sharedModel,
+            productSystemDlkmName = productSystemDlkmName.trim(),
+            productVendorDlkmDevice = productVendorDlkmDevice.trim(),
+            productVendorDlkmModel = sharedModel,
+            productVendorDlkmName = productVendorDlkmName.trim()
+        )
+    }
 
-    fun withDefaults(defaults: CloneBuildProps): CloneBuildProps = copy(
+    fun withDefaults(
+        defaults: CloneBuildProps,
+        includePartitionIdentity: Boolean = true
+    ): CloneBuildProps = copy(
         deviceName = deviceName.ifBlank { defaults.deviceName },
         manufacturer = manufacturer.ifBlank { defaults.manufacturer },
         brand = brand.ifBlank { defaults.brand },
@@ -111,12 +253,56 @@ internal data class CloneBuildProps(
         time = time.ifBlank { defaults.time },
         osVersion = osVersion.ifBlank { defaults.osVersion },
         release = release.ifBlank { defaults.release },
-        sdkInt = sdkInt.ifBlank { defaults.sdkInt }
+        sdkInt = sdkInt.ifBlank { defaults.sdkInt },
+        hardware = hardware.ifBlank { defaults.hardware },
+        display = display.ifBlank { defaults.display },
+        tags = tags.ifBlank { defaults.tags },
+        type = type.ifBlank { defaults.type },
+        user = user.ifBlank { defaults.user },
+        sku = sku.ifBlank { defaults.sku },
+        odmSku = odmSku.ifBlank { defaults.odmSku },
+        socManufacturer = socManufacturer.ifBlank { defaults.socManufacturer },
+        socModel = socModel.ifBlank { defaults.socModel },
+        supportedAbis = supportedAbis.ifBlank { defaults.supportedAbis },
+        supported32BitAbis = supported32BitAbis.ifBlank { defaults.supported32BitAbis },
+        supported64BitAbis = supported64BitAbis.ifBlank { defaults.supported64BitAbis },
+        baseOs = baseOs.ifBlank { defaults.baseOs },
+        codename = codename.ifBlank { defaults.codename },
+        incremental = incremental.ifBlank { defaults.incremental },
+        previewSdkInt = previewSdkInt.ifBlank { defaults.previewSdkInt },
+        securityPatch = securityPatch.ifBlank { defaults.securityPatch },
+        mediaPerformanceClass = mediaPerformanceClass.ifBlank { defaults.mediaPerformanceClass },
+        releaseOrCodename = releaseOrCodename.ifBlank { defaults.releaseOrCodename },
+        releaseOrPreviewDisplay = releaseOrPreviewDisplay.ifBlank { defaults.releaseOrPreviewDisplay },
+        sdkIntFull = sdkIntFull.ifBlank { defaults.sdkIntFull },
+        hardwareEgl = hardwareEgl.ifBlank { defaults.hardwareEgl },
+        hardwareVulkan = hardwareVulkan.ifBlank { defaults.hardwareVulkan },
+        hardwareGralloc = hardwareGralloc.ifBlank { defaults.hardwareGralloc },
+        bootHardware = bootHardware.ifBlank { defaults.bootHardware },
+        serial = serial.ifBlank { defaults.serial },
+        strongboxManufacturer = strongboxManufacturer.ifBlank { defaults.strongboxManufacturer },
+        strongboxModel = strongboxModel.ifBlank { defaults.strongboxModel },
+        productSystemDevice = productSystemDevice.defaultIfBlankWhen(includePartitionIdentity) { defaults.productSystemDevice },
+        productSystemName = productSystemName.defaultIfBlankWhen(includePartitionIdentity) { defaults.productSystemName },
+        productSystemExtDevice = productSystemExtDevice.defaultIfBlankWhen(includePartitionIdentity) { defaults.productSystemExtDevice },
+        productSystemExtName = productSystemExtName.defaultIfBlankWhen(includePartitionIdentity) { defaults.productSystemExtName },
+        productProductDevice = productProductDevice.defaultIfBlankWhen(includePartitionIdentity) { defaults.productProductDevice },
+        productProductName = productProductName.defaultIfBlankWhen(includePartitionIdentity) { defaults.productProductName },
+        productVendorDevice = productVendorDevice.defaultIfBlankWhen(includePartitionIdentity) { defaults.productVendorDevice },
+        productVendorName = productVendorName.defaultIfBlankWhen(includePartitionIdentity) { defaults.productVendorName },
+        productOdmDevice = productOdmDevice.defaultIfBlankWhen(includePartitionIdentity) { defaults.productOdmDevice },
+        productOdmName = productOdmName.defaultIfBlankWhen(includePartitionIdentity) { defaults.productOdmName },
+        productSystemDlkmDevice = productSystemDlkmDevice.defaultIfBlankWhen(includePartitionIdentity) { defaults.productSystemDlkmDevice },
+        productSystemDlkmModel = productSystemDlkmModel.defaultIfBlankWhen(includePartitionIdentity) { defaults.productSystemDlkmModel },
+        productSystemDlkmName = productSystemDlkmName.defaultIfBlankWhen(includePartitionIdentity) { defaults.productSystemDlkmName },
+        productVendorDlkmDevice = productVendorDlkmDevice.defaultIfBlankWhen(includePartitionIdentity) { defaults.productVendorDlkmDevice },
+        productVendorDlkmModel = productVendorDlkmModel.defaultIfBlankWhen(includePartitionIdentity) { defaults.productVendorDlkmModel },
+        productVendorDlkmName = productVendorDlkmName.defaultIfBlankWhen(includePartitionIdentity) { defaults.productVendorDlkmName }
     )
 
     companion object {
         fun fromValues(values: Array<String?>?): CloneBuildProps {
-            if (values == null || values.size !in 14..16) return CloneBuildProps()
+            if (values == null || values.size !in 14..60) return CloneBuildProps()
             return CloneBuildProps(
                 deviceName = values[0].orEmpty(),
                 manufacturer = values[1].orEmpty(),
@@ -133,7 +319,51 @@ internal data class CloneBuildProps(
                 time = values[12].orEmpty(),
                 osVersion = values[13].orEmpty(),
                 release = values.getOrNull(14).orEmpty(),
-                sdkInt = values.getOrNull(15).orEmpty()
+                sdkInt = values.getOrNull(15).orEmpty(),
+                hardware = values.getOrNull(16).orEmpty(),
+                display = values.getOrNull(17).orEmpty(),
+                tags = values.getOrNull(18).orEmpty(),
+                type = values.getOrNull(19).orEmpty(),
+                user = values.getOrNull(20).orEmpty(),
+                sku = values.getOrNull(21).orEmpty(),
+                odmSku = values.getOrNull(22).orEmpty(),
+                socManufacturer = values.getOrNull(23).orEmpty(),
+                socModel = values.getOrNull(24).orEmpty(),
+                supportedAbis = values.getOrNull(25).orEmpty(),
+                supported32BitAbis = values.getOrNull(26).orEmpty(),
+                supported64BitAbis = values.getOrNull(27).orEmpty(),
+                baseOs = values.getOrNull(28).orEmpty(),
+                codename = values.getOrNull(29).orEmpty(),
+                incremental = values.getOrNull(30).orEmpty(),
+                previewSdkInt = values.getOrNull(31).orEmpty(),
+                securityPatch = values.getOrNull(32).orEmpty(),
+                mediaPerformanceClass = values.getOrNull(33).orEmpty(),
+                releaseOrCodename = values.getOrNull(34).orEmpty(),
+                releaseOrPreviewDisplay = values.getOrNull(35).orEmpty(),
+                sdkIntFull = values.getOrNull(36).orEmpty(),
+                hardwareEgl = values.getOrNull(37).orEmpty(),
+                hardwareVulkan = values.getOrNull(38).orEmpty(),
+                hardwareGralloc = values.getOrNull(39).orEmpty(),
+                bootHardware = values.getOrNull(40).orEmpty(),
+                serial = values.getOrNull(41).orEmpty(),
+                strongboxManufacturer = values.getOrNull(42).orEmpty(),
+                strongboxModel = values.getOrNull(43).orEmpty(),
+                productSystemDevice = values.getOrNull(44).orEmpty(),
+                productSystemName = values.getOrNull(45).orEmpty(),
+                productSystemExtDevice = values.getOrNull(46).orEmpty(),
+                productSystemExtName = values.getOrNull(47).orEmpty(),
+                productProductDevice = values.getOrNull(48).orEmpty(),
+                productProductName = values.getOrNull(49).orEmpty(),
+                productVendorDevice = values.getOrNull(50).orEmpty(),
+                productVendorName = values.getOrNull(51).orEmpty(),
+                productOdmDevice = values.getOrNull(52).orEmpty(),
+                productOdmName = values.getOrNull(53).orEmpty(),
+                productSystemDlkmDevice = values.getOrNull(54).orEmpty(),
+                productSystemDlkmModel = values.getOrNull(55).orEmpty(),
+                productSystemDlkmName = values.getOrNull(56).orEmpty(),
+                productVendorDlkmDevice = values.getOrNull(57).orEmpty(),
+                productVendorDlkmModel = values.getOrNull(58).orEmpty(),
+                productVendorDlkmName = values.getOrNull(59).orEmpty()
             )
         }
 
@@ -156,8 +386,72 @@ internal data class CloneBuildProps(
                 time = Build.TIME.toString(),
                 osVersion = System.getProperty("os.version").orEmpty(),
                 release = Build.VERSION.RELEASE.orEmpty(),
-                sdkInt = Build.VERSION.SDK_INT.toString()
+                sdkInt = Build.VERSION.SDK_INT.toString(),
+                hardware = Build.HARDWARE,
+                display = Build.DISPLAY.orEmpty(),
+                tags = Build.TAGS.orEmpty(),
+                type = Build.TYPE.orEmpty(),
+                user = Build.USER.orEmpty(),
+                sku = Build.SKU.orEmpty().takeUnless { it == Build.UNKNOWN }.orEmpty(),
+                odmSku = Build.ODM_SKU.orEmpty().takeUnless { it == Build.UNKNOWN }.orEmpty(),
+                socManufacturer = Build.SOC_MANUFACTURER.orEmpty()
+                    .takeUnless { it == Build.UNKNOWN }.orEmpty(),
+                socModel = Build.SOC_MODEL.orEmpty().takeUnless { it == Build.UNKNOWN }.orEmpty(),
+                supportedAbis = Build.SUPPORTED_ABIS.joinToString(","),
+                supported32BitAbis = Build.SUPPORTED_32_BIT_ABIS.joinToString(","),
+                supported64BitAbis = Build.SUPPORTED_64_BIT_ABIS.joinToString(","),
+                baseOs = Build.VERSION.BASE_OS.orEmpty(),
+                codename = Build.VERSION.CODENAME.orEmpty(),
+                incremental = Build.VERSION.INCREMENTAL.orEmpty(),
+                previewSdkInt = Build.VERSION.PREVIEW_SDK_INT.toString(),
+                securityPatch = Build.VERSION.SECURITY_PATCH.orEmpty(),
+                mediaPerformanceClass = Build.VERSION.MEDIA_PERFORMANCE_CLASS.toString(),
+                releaseOrCodename = Build.VERSION.RELEASE_OR_CODENAME.orEmpty(),
+                releaseOrPreviewDisplay = Build.VERSION.RELEASE_OR_PREVIEW_DISPLAY.orEmpty(),
+                sdkIntFull = readStaticField(Build.VERSION::class.java, "SDK_INT_FULL"),
+                hardwareEgl = readSystemProperty("ro.hardware.egl"),
+                hardwareVulkan = readSystemProperty("ro.hardware.vulkan"),
+                hardwareGralloc = readSystemProperty("ro.hardware.gralloc"),
+                bootHardware = readSystemProperty("ro.boot.hardware"),
+                serial = "",
+                strongboxManufacturer = readStaticField(Build::class.java, "STRONGBOX_MANUFACTURER"),
+                strongboxModel = readStaticField(Build::class.java, "STRONGBOX_MODEL"),
+                productSystemDevice = readSystemProperty("ro.product.system.device"),
+                productSystemName = readSystemProperty("ro.product.system.name"),
+                productSystemExtDevice = readSystemProperty("ro.product.system_ext.device"),
+                productSystemExtName = readSystemProperty("ro.product.system_ext.name"),
+                productProductDevice = readSystemProperty("ro.product.product.device"),
+                productProductName = readSystemProperty("ro.product.product.name"),
+                productVendorDevice = readSystemProperty("ro.product.vendor.device"),
+                productVendorName = readSystemProperty("ro.product.vendor.name"),
+                productOdmDevice = readSystemProperty("ro.product.odm.device"),
+                productOdmName = readSystemProperty("ro.product.odm.name"),
+                productSystemDlkmDevice = readSystemProperty("ro.product.system_dlkm.device"),
+                productSystemDlkmModel = readSystemProperty("ro.product.system_dlkm.model"),
+                productSystemDlkmName = readSystemProperty("ro.product.system_dlkm.name"),
+                productVendorDlkmDevice = readSystemProperty("ro.product.vendor_dlkm.device"),
+                productVendorDlkmModel = readSystemProperty("ro.product.vendor_dlkm.model"),
+                productVendorDlkmName = readSystemProperty("ro.product.vendor_dlkm.name")
             )
+        }
+
+        private fun readStaticField(owner: Class<*>, name: String): String = try {
+            owner.getField(name).get(null)?.toString().orEmpty()
+        } catch (_: ReflectiveOperationException) {
+            ""
+        } catch (_: RuntimeException) {
+            ""
+        }
+
+        private fun readSystemProperty(name: String): String = try {
+            val owner = Class.forName("android.os.SystemProperties")
+            val get = owner.getDeclaredMethod("get", String::class.java)
+            get.isAccessible = true
+            (get.invoke(null, name) as? String).orEmpty()
+        } catch (_: ReflectiveOperationException) {
+            ""
+        } catch (_: RuntimeException) {
+            ""
         }
     }
 }
@@ -172,9 +466,18 @@ internal fun CloneBuildPropsDialog(
 ) {
     val context = LocalContext.current
     val defaults = remember(context) { CloneBuildProps.deviceDefaults(context) }
-    var props by remember(appLabel, initialProps) { mutableStateOf(initialProps) }
+    var props by remember(appLabel, initialProps, defaults) {
+        mutableStateOf(
+            initialProps.copy(
+                hardwareEgl = defaults.hardwareEgl,
+                hardwareVulkan = defaults.hardwareVulkan,
+                hardwareGralloc = defaults.hardwareGralloc
+            )
+        )
+    }
     var showProfiles by remember { mutableStateOf(false) }
     val normalized = props.normalized()
+    val sharedProductModel = props.model.ifBlank { props.deviceName.ifBlank { defaults.model } }
     val valid = CloneBuildPropsStore.isValid(normalized.toValues())
     val targetSdkInt = defaults.sdkInt.toIntOrNull()
     val matchingProfiles = if (targetSdkInt == null) {
@@ -192,7 +495,8 @@ internal fun CloneBuildPropsDialog(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("These build props are applied to each $appLabel copy when its installed APK opens it in TikViral. Gray values are examples. Blank fields keep TikViral's default.")
+                Text("Build props you set override TikViral's virtual values for $appLabel. Gray values are examples. Blank fields keep TikViral's default.")
+                Text("Model applies to Build.MODEL and all product partitions. Device and Product can be overridden per partition. Hardware applies to Build.HARDWARE and ro.hardware.")
                 val configuredSdk = props.sdkInt.toIntOrNull()
                 val deviceSdk = defaults.sdkInt.toIntOrNull()
                 if (configuredSdk != null && deviceSdk != null && configuredSdk != deviceSdk) {
@@ -232,6 +536,9 @@ internal fun CloneBuildPropsDialog(
                 BuildPropField("Device", props.device, defaults.device) {
                     props = props.copy(device = it)
                 }
+                BuildPropField("Hardware", props.hardware, defaults.hardware) {
+                    props = props.copy(hardware = it)
+                }
                 BuildPropField("Board", props.board, defaults.board) {
                     props = props.copy(board = it)
                 }
@@ -262,6 +569,146 @@ internal fun CloneBuildPropsDialog(
                 BuildPropField("Build.VERSION.SDK_INT", props.sdkInt, defaults.sdkInt, isSdkInt = true) {
                     props = props.copy(sdkInt = it)
                 }
+                Text("Additional Build fields")
+                BuildPropField("Build.DISPLAY", props.display, defaults.display) {
+                    props = props.copy(display = it)
+                }
+                BuildPropField("Build.TAGS", props.tags, defaults.tags) {
+                    props = props.copy(tags = it)
+                }
+                BuildPropField("Build.TYPE", props.type, defaults.type) {
+                    props = props.copy(type = it)
+                }
+                BuildPropField("Build.USER", props.user, defaults.user) {
+                    props = props.copy(user = it)
+                }
+                BuildPropField("Build.SKU", props.sku, defaults.sku) {
+                    props = props.copy(sku = it)
+                }
+                BuildPropField("Build.ODM_SKU", props.odmSku, defaults.odmSku) {
+                    props = props.copy(odmSku = it)
+                }
+                BuildPropField("Build.SOC_MANUFACTURER", props.socManufacturer, defaults.socManufacturer) {
+                    props = props.copy(socManufacturer = it)
+                }
+                BuildPropField("Build.SOC_MODEL", props.socModel, defaults.socModel) {
+                    props = props.copy(socModel = it)
+                }
+                BuildPropField("Build.SUPPORTED_ABIS (comma-separated)", props.supportedAbis, defaults.supportedAbis) {
+                    props = props.copy(supportedAbis = it)
+                }
+                BuildPropField("Build.SUPPORTED_32_BIT_ABIS (comma-separated)", props.supported32BitAbis, defaults.supported32BitAbis) {
+                    props = props.copy(supported32BitAbis = it)
+                }
+                BuildPropField("Build.SUPPORTED_64_BIT_ABIS (comma-separated)", props.supported64BitAbis, defaults.supported64BitAbis) {
+                    props = props.copy(supported64BitAbis = it)
+                }
+                BuildPropField("Build.VERSION.BASE_OS", props.baseOs, defaults.baseOs) {
+                    props = props.copy(baseOs = it)
+                }
+                BuildPropField("Build.VERSION.CODENAME", props.codename, defaults.codename) {
+                    props = props.copy(codename = it)
+                }
+                BuildPropField("Build.VERSION.INCREMENTAL", props.incremental, defaults.incremental) {
+                    props = props.copy(incremental = it)
+                }
+                BuildPropField("Build.VERSION.PREVIEW_SDK_INT", props.previewSdkInt, defaults.previewSdkInt,
+                    isNonNegativeInt = true) {
+                    props = props.copy(previewSdkInt = it)
+                }
+                BuildPropField("Build.VERSION.SECURITY_PATCH", props.securityPatch, defaults.securityPatch) {
+                    props = props.copy(securityPatch = it)
+                }
+                BuildPropField("Build.VERSION.MEDIA_PERFORMANCE_CLASS", props.mediaPerformanceClass,
+                    defaults.mediaPerformanceClass, isNonNegativeInt = true) {
+                    props = props.copy(mediaPerformanceClass = it)
+                }
+                BuildPropField("Build.VERSION.RELEASE_OR_CODENAME", props.releaseOrCodename,
+                    defaults.releaseOrCodename) {
+                    props = props.copy(releaseOrCodename = it)
+                }
+                BuildPropField("Build.VERSION.RELEASE_OR_PREVIEW_DISPLAY", props.releaseOrPreviewDisplay,
+                    defaults.releaseOrPreviewDisplay) {
+                    props = props.copy(releaseOrPreviewDisplay = it)
+                }
+                BuildPropField("Build.VERSION.SDK_INT_FULL", props.sdkIntFull, defaults.sdkIntFull,
+                    isNonNegativeInt = true) {
+                    props = props.copy(sdkIntFull = it)
+                }
+                Text("Graphics driver properties stay with this device so Android loads its installed EGL and Vulkan drivers.")
+                BuildPropField("ro.hardware.egl", props.hardwareEgl, defaults.hardwareEgl, isReadOnly = true) {
+                    props = props.copy(hardwareEgl = it)
+                }
+                BuildPropField("ro.hardware.vulkan", props.hardwareVulkan, defaults.hardwareVulkan, isReadOnly = true) {
+                    props = props.copy(hardwareVulkan = it)
+                }
+                BuildPropField("ro.hardware.gralloc", props.hardwareGralloc, defaults.hardwareGralloc, isReadOnly = true) {
+                    props = props.copy(hardwareGralloc = it)
+                }
+                BuildPropField("ro.boot.hardware", props.bootHardware, defaults.bootHardware) {
+                    props = props.copy(bootHardware = it)
+                }
+                BuildPropField("Serial number", props.serial, defaults.serial) {
+                    props = props.copy(serial = it)
+                }
+                BuildPropField("Build.STRONGBOX_MANUFACTURER", props.strongboxManufacturer,
+                    defaults.strongboxManufacturer) {
+                    props = props.copy(strongboxManufacturer = it)
+                }
+                BuildPropField("Build.STRONGBOX_MODEL", props.strongboxModel, defaults.strongboxModel) {
+                    props = props.copy(strongboxModel = it)
+                }
+                Text("Explicit product-partition overrides · blank inherits Device, Product, or Model above")
+                BuildPropField("ro.product.system.device", props.productSystemDevice, defaults.productSystemDevice) {
+                    props = props.copy(productSystemDevice = it)
+                }
+                BuildPropField("ro.product.system.name", props.productSystemName, defaults.productSystemName) {
+                    props = props.copy(productSystemName = it)
+                }
+                BuildPropField("ro.product.system_ext.device", props.productSystemExtDevice, defaults.productSystemExtDevice) {
+                    props = props.copy(productSystemExtDevice = it)
+                }
+                BuildPropField("ro.product.system_ext.name", props.productSystemExtName, defaults.productSystemExtName) {
+                    props = props.copy(productSystemExtName = it)
+                }
+                BuildPropField("ro.product.product.device", props.productProductDevice, defaults.productProductDevice) {
+                    props = props.copy(productProductDevice = it)
+                }
+                BuildPropField("ro.product.product.name", props.productProductName, defaults.productProductName) {
+                    props = props.copy(productProductName = it)
+                }
+                BuildPropField("ro.product.vendor.device", props.productVendorDevice, defaults.productVendorDevice) {
+                    props = props.copy(productVendorDevice = it)
+                }
+                BuildPropField("ro.product.vendor.name", props.productVendorName, defaults.productVendorName) {
+                    props = props.copy(productVendorName = it)
+                }
+                BuildPropField("ro.product.odm.device", props.productOdmDevice, defaults.productOdmDevice) {
+                    props = props.copy(productOdmDevice = it)
+                }
+                BuildPropField("ro.product.odm.name", props.productOdmName, defaults.productOdmName) {
+                    props = props.copy(productOdmName = it)
+                }
+                BuildPropField("ro.product.system_dlkm.device", props.productSystemDlkmDevice,
+                    defaults.productSystemDlkmDevice) {
+                    props = props.copy(productSystemDlkmDevice = it)
+                }
+                BuildPropField("ro.product.system_dlkm.model", sharedProductModel,
+                    defaults.model, isReadOnly = true) {}
+                BuildPropField("ro.product.system_dlkm.name", props.productSystemDlkmName,
+                    defaults.productSystemDlkmName) {
+                    props = props.copy(productSystemDlkmName = it)
+                }
+                BuildPropField("ro.product.vendor_dlkm.device", props.productVendorDlkmDevice,
+                    defaults.productVendorDlkmDevice) {
+                    props = props.copy(productVendorDlkmDevice = it)
+                }
+                BuildPropField("ro.product.vendor_dlkm.model", sharedProductModel,
+                    defaults.model, isReadOnly = true) {}
+                BuildPropField("ro.product.vendor_dlkm.name", props.productVendorDlkmName,
+                    defaults.productVendorDlkmName) {
+                    props = props.copy(productVendorDlkmName = it)
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -271,7 +718,7 @@ internal fun CloneBuildPropsDialog(
                 }
                 if (!valid) {
                     Text(
-                        "Values must be printable ASCII and no longer than 91 characters. Time must be a non-negative millisecond value, SDK int must be a positive integer, and fingerprints cannot contain spaces.",
+                        "Values must be printable ASCII and no longer than 91 characters. Time must be a non-negative millisecond value, SDK int must be positive, preview/media/SDK full values must be non-negative integers, and fingerprints cannot contain spaces.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
@@ -295,7 +742,11 @@ internal fun CloneBuildPropsDialog(
             targetSdkInt = targetSdkInt,
             onDismiss = { showProfiles = false },
             onSelect = { profile ->
-                props = profile.props.withDefaults(defaults)
+                val selectedProps = profile.props.withDefaults(defaults, includePartitionIdentity = false)
+                props = selectedProps.copy(
+                    // A shared profile must not reuse one serial across separate selections.
+                    serial = UUID.randomUUID().toString().replace("-", "").take(16).uppercase()
+                )
                 showProfiles = false
             }
         )
@@ -317,7 +768,7 @@ private fun CloneBuildProfilePicker(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Only profiles matching this phone's Android version are shown. You can edit the values before saving.")
                 Text(
-                    "${profiles.size} profiles for API ${targetSdkInt ?: "unknown"}. Radio, Bootloader, Host, and OS version use this device's reported values when a profile doesn't have verified values. Most build IDs are test fixtures; the Nubia Z17 stock profile includes best-fit system-field estimates.",
+                    "${profiles.size} profiles for API ${targetSdkInt ?: "unknown"}. Unknown radio, bootloader, host, OS, and StrongBox values use this device's reported values when available. A fresh serial is generated each time you select a profile. Most build IDs are test fixtures; the Nubia Z17 stock profile includes best-fit system-field estimates.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -367,6 +818,8 @@ private fun BuildPropField(
     defaultValue: String,
     isTime: Boolean = false,
     isSdkInt: Boolean = false,
+    isNonNegativeInt: Boolean = false,
+    isReadOnly: Boolean = false,
     onValueChange: (String) -> Unit
 ) {
     OutlinedTextField(
@@ -375,9 +828,11 @@ private fun BuildPropField(
         modifier = Modifier.fillMaxWidth(),
         label = { Text(label) },
         placeholder = if (defaultValue.isNotEmpty()) ({ Text(defaultValue) }) else null,
+        readOnly = isReadOnly,
         singleLine = true,
-        keyboardOptions = if (isTime || isSdkInt) KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
+        keyboardOptions = if (isTime || isSdkInt || isNonNegativeInt) KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
         isError = (isTime && value.isNotBlank() && value.toLongOrNull()?.let { it >= 0 } != true) ||
-                (isSdkInt && value.isNotBlank() && value.toIntOrNull()?.let { it > 0 } != true)
+                (isSdkInt && value.isNotBlank() && value.toIntOrNull()?.let { it > 0 } != true) ||
+                (isNonNegativeInt && value.isNotBlank() && value.toIntOrNull()?.let { it >= 0 } != true)
     )
 }

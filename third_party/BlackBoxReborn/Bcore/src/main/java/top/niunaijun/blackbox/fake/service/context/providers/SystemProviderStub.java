@@ -15,6 +15,7 @@ import java.util.HashMap;
 import black.android.content.BRAttributionSource;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.core.IOCore;
 import top.niunaijun.blackbox.fake.service.VirtualDeviceIdentity;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.utils.Slog;
@@ -62,6 +63,8 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
         // Queries and file opens need the same real Binder identity as call().
         // Hidden AttributionSource state fields are filtered on Android 17.
         fixCallAttribution(args);
+
+        boolean mediaOperation = isMediaOperation(methodName, args);
         
         
         
@@ -84,6 +87,12 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
                     Slog.w("SystemProviderStub", "Settings provider rejected virtual attribution; "
                             + "handling " + describeCall(args) + " through the safe fallback");
                     return replaceAndroidIdCallResult(args, rejectedCallResult(args));
+                }
+                if (cause instanceof SecurityException && isSettingsWriteCall(args)) {
+                    Slog.w("SystemProviderStub", "Ignoring denied settings write "
+                            + describeCall(args) + " from virtual package="
+                            + getVirtualPackageName() + " userId=" + getVirtualUserId());
+                    return rejectedCallResult(args);
                 }
                 throw cause;
             }
@@ -109,7 +118,47 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
             }
         }
         Object result = method.invoke(mBase, args);
+        if ("query".equals(methodName) && mediaOperation && result instanceof Cursor) {
+            result = registerMediaStorePaths((Cursor) result);
+        }
         return androidIdQuery ? replaceAndroidIdCursor(result) : result;
+    }
+
+    private Cursor registerMediaStorePaths(Cursor cursor) {
+        int dataColumn = cursor.getColumnIndex("_data");
+        int registered = 0;
+        if (dataColumn >= 0) {
+            int originalPosition = cursor.getPosition();
+            try {
+                for (int position = 0; position < cursor.getCount(); position++) {
+                    if (!cursor.moveToPosition(position)) continue;
+                    String path = cursor.getString(dataColumn);
+                    if (path == null) continue;
+                    IOCore.get().registerMediaStorePath(path);
+                    registered++;
+                }
+            } finally {
+                cursor.moveToPosition(originalPosition);
+            }
+        }
+        return cursor;
+    }
+
+    private boolean isMediaOperation(String methodName, Object[] args) {
+        if (args == null) return false;
+        for (Object arg : args) {
+            if (arg instanceof Uri && "media".equals(((Uri) arg).getAuthority())) return true;
+            if (arg instanceof String && "media".equals(arg)) return true;
+        }
+        return "openFile".equals(methodName) || "openAssetFile".equals(methodName)
+                ? hasMediaUri(args) : false;
+    }
+
+    private boolean hasMediaUri(Object[] args) {
+        for (Object arg : args) {
+            if (arg instanceof Uri && "media".equals(((Uri) arg).getAuthority())) return true;
+        }
+        return false;
     }
 
     private Object replaceAndroidIdCallResult(Object[] args, Object result) {
@@ -239,6 +288,19 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
             }
         }
         return result;
+    }
+
+    private boolean isSettingsWriteCall(Object[] args) {
+        if (args == null) return false;
+        for (Object arg : args) {
+            if (!(arg instanceof String)) continue;
+            String command = (String) arg;
+            if (command.startsWith("PUT_") || command.startsWith("DELETE_")
+                    || command.startsWith("RESET_")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void fixCallAttribution(Object[] args) {

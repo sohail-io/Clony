@@ -16,15 +16,15 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.clony"
+        applicationId = rootProject.extra["hostApplicationId"] as String
         minSdk = 24
         // The clone runtime and engine must both be available for each advertised ABI.
         ndk.abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a"))
         // BlackBox relies on reflection access that Android restricts for newer targets.
         // This is suitable for sideloaded research builds, but not current Play publishing.
         targetSdk = 28
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 5
+        versionName = "1.0.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

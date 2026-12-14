@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.fake.service.context.providers;
 
 import android.os.IInterface;
+import android.os.Build;
 
 import java.lang.reflect.Method;
 
@@ -53,8 +54,9 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         
         
         if ("call".equals(methodName)) {
-            
-            AttributionSourceUtils.fixAttributionSourceInArgs(args);
+            if (!fixGoogleProviderCallAttribution(args)) {
+                AttributionSourceUtils.fixAttributionSourceInArgs(args);
+            }
         } else {
             
             if (args != null && args.length > 0) {
@@ -120,7 +122,52 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
             throw e.getCause();
         }
     }
-    
+
+    /**
+     * Virtual Google providers receive Binder calls from Clony's real host UID,
+     * while the cloned app's AttributionSource contains a virtual UID. Reflection
+     * cannot reliably rewrite AttributionSource on Android 12+, so rebuild the
+     * source with the matching host identity before forwarding the provider call.
+     */
+    private boolean fixGoogleProviderCallAttribution(Object[] args) {
+        if (args == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+                || !isGoogleProviderPackage(mAppPkg)) {
+            return false;
+        }
+
+        try {
+            Class<?> sourceClass = Class.forName("android.content.AttributionSource");
+            Class<?> builderClass = Class.forName("android.content.AttributionSource$Builder");
+            Object builder = builderClass.getConstructor(int.class)
+                    .newInstance(BlackBoxCore.getHostUid());
+            builderClass.getMethod("setPackageName", String.class)
+                    .invoke(builder, BlackBoxCore.getHostPkg());
+            Object hostSource = builderClass.getMethod("build").invoke(builder);
+
+            boolean replaced = false;
+            for (int i = 0; i < args.length; i++) {
+                if (args[i] != null && sourceClass.isInstance(args[i])) {
+                    args[i] = hostSource;
+                    replaced = true;
+                }
+            }
+            if (replaced) {
+                Slog.d(TAG, "Replaced virtual Google provider AttributionSource with host identity");
+            }
+            return replaced;
+        } catch (Throwable error) {
+            Slog.w(TAG, "Could not rebuild virtual Google provider AttributionSource: "
+                    + error.getMessage());
+            return false;
+        }
+    }
+
+    private boolean isGoogleProviderPackage(String packageName) {
+        return "com.google.android.gms".equals(packageName)
+                || "com.google.android.gsf".equals(packageName)
+                || "com.android.vending".equals(packageName);
+    }
+
     private Object getSafeDefaultValue(String methodName) {
         switch (methodName) {
             case "query":

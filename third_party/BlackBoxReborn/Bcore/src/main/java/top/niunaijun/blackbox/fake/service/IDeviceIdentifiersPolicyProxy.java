@@ -5,11 +5,12 @@ import java.lang.reflect.Method;
 
 import black.android.os.BRIDeviceIdentifiersPolicyServiceStub;
 import black.android.os.BRServiceManager;
+import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.core.CloneBuildPropsStore;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
-import top.niunaijun.blackbox.utils.Md5Utils;
 
 
 public class IDeviceIdentifiersPolicyProxy extends BinderInvocationStub {
@@ -37,9 +38,16 @@ public class IDeviceIdentifiersPolicyProxy extends BinderInvocationStub {
     public static class x extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-
-
-            return Md5Utils.md5(BlackBoxCore.getHostPkg());
+            String packageName = BActivityThread.getAppPackageName();
+            int userId = BActivityThread.getUserId();
+            String[] names = CloneBuildPropsStore.propertyNames();
+            String[] values = CloneBuildPropsStore.read(BlackBoxCore.getContext(), packageName, userId);
+            for (int index = 0; index < names.length && index < values.length; index++) {
+                if ("serial".equals(names[index]) && values[index] != null && !values[index].isEmpty()) {
+                    return values[index];
+                }
+            }
+            return VirtualDeviceIdentity.getSerial(BlackBoxCore.getContext(), packageName, userId);
         }
     }
 }

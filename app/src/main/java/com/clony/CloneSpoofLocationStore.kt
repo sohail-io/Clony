@@ -1,8 +1,9 @@
 package com.clony
 
 import android.content.Context
+import top.niunaijun.blackbox.fake.frameworks.BLocationManager
 
-/** Stores the GPS coordinates automatically derived from each clone's proxy egress. */
+/** Persists legacy per-copy settings and clears BlackBox's virtual GPS mode. */
 internal data class CloneSpoofLocationSettings(
     val enabled: Boolean = false,
     val latitude: Double? = null,
@@ -56,6 +57,10 @@ internal object CloneSpoofLocationStore {
             .remove("$key:latitude")
             .remove("$key:longitude")
             .commit()
+    }
+
+    fun disableVirtualOverride(packageName: String, userId: Int) {
+        BLocationManager.get().setPattern(userId, packageName, BLocationManager.CLOSE_MODE)
     }
 
     private fun read(context: Context, key: String): CloneSpoofLocationSettings {

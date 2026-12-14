@@ -26,6 +26,9 @@ public class NativeCore {
 
     public static native void init(int apiLevel);
 
+    /** Masks SME HWCAP2 bits for an app running on API 35 emulators that over-report them. */
+    public static native boolean maskUnsupportedSmeCpuFeatures(boolean enabled);
+
     public static native void enableIO();
 
 
@@ -40,7 +43,12 @@ public class NativeCore {
     public static native boolean disableResourceLoading();
 
     public static native int probeProxy(int type, String host, int port, byte[] username, byte[] password);
-    public static native boolean configureProxy(int type, String host, int port, byte[] username, byte[] password, boolean socksUdpRelayEnabled);
+    public static native boolean configureProxy(
+            int type, String host, int port, byte[] username, byte[] password,
+            boolean socksUdpRelayEnabled, boolean remoteDnsEnabled, boolean deferHookInstall);
+
+    /** Installs a previously configured proxy after an app's API 35 Application attaches. */
+    public static native boolean activateDeferredProxyHooks();
 
     /** Applies the virtual copy's build fingerprint to Android's property and Build APIs. */
     public static native boolean setBuildFingerprint(String fingerprint);
@@ -53,6 +61,10 @@ public class NativeCore {
 
     /** Hides SIM and mobile operator identity properties for the active virtual copy. */
     public static native boolean setHideSimOperatorInfo(boolean hide);
+
+    /** Supplies the active virtual copy's SIM identity to property-backed Android telephony APIs. */
+    public static native boolean setSimOperatorIdentity(
+            boolean enabled, int phoneCount, String carrierName, String countryIso, String operatorCode);
 
     private static native boolean setBuildPropsNative(String[] propertyNames, String[] values);
 

@@ -22,9 +22,13 @@ internal fun MockGpsControl(region: SimRegionLocation?, activeGps: String = "", 
     val context = LocalContext.current
     var open by rememberSaveable { mutableStateOf(false) }
     val saved = TestCoordinates.fromSetting(activeGps, region)
+    val automaticEnabled = activeGps.isNotBlank() && !activeGps.equals("off", ignoreCase = true)
     var latitude by rememberSaveable(region, activeGps) { mutableStateOf((saved?.latitude ?: region?.latitude)?.toString().orEmpty()) }
     var longitude by rememberSaveable(region, activeGps) { mutableStateOf((saved?.longitude ?: region?.longitude)?.toString().orEmpty()) }
-    DetailActionCard("Mock GPS", MockGpsService.status.ifEmpty { if (activeGps.isEmpty()) "Test device-wide GPS with coordinates." else "Automatic GPS enabled while this copy is open." },
+    DetailActionCard("Mock GPS", MockGpsService.status.ifEmpty {
+        if (automaticEnabled) "Automatic GPS enabled while this copy is open."
+        else "Test device-wide GPS with coordinates."
+    },
         if (MockGpsService.active) "Manage" else "Open", onClick = { open = true })
     if (!open) return
     val point = TestCoordinates.parse(latitude, longitude)

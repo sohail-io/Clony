@@ -188,13 +188,9 @@ static jint readNativeInt(JNIEnv *env, jclass, jlong address) {
     return *reinterpret_cast<jint *>(address);
 }
 
-// Only the listed Binder service caches (permission, vibrator, role, locale,
-// connectivity, and credential) and Activity's read-only FragmentController are exposed. JNI field resolution occurs
-// on a new attached thread, where ART does not attribute a filtered lookup to an
-// app Java stack. This is still a normal checked JNI lookup: missing/blocked fields
-// return failure; no ART offsets or raw object memory are inspected or modified.
+// Whitelist the framework service caches this JNI helper can read or update.
 enum class FrameworkServiceKind {
-    Permission, Vibrator, RoleManager, LocaleManager, ConnectivityManager, Credential, Fragments
+    Permission, Vibrator, RoleManager, ConnectivityManager, Fragments, Credential, Locale
 };
 
 struct FrameworkServiceAccess {
@@ -231,22 +227,10 @@ static void accessFrameworkService(JNIEnv *env, FrameworkServiceAccess *request)
             signature = "Landroid/app/role/IRoleManager;";
             fieldName = "mService";
             break;
-        case FrameworkServiceKind::LocaleManager:
-            ownerName = "android/app/LocaleManager";
-            interfaceName = "android/app/ILocaleManager";
-            signature = "Landroid/app/ILocaleManager;";
-            fieldName = "mService";
-            break;
         case FrameworkServiceKind::ConnectivityManager:
             ownerName = "android/net/ConnectivityManager";
             interfaceName = "android/net/IConnectivityManager";
             signature = "Landroid/net/IConnectivityManager;";
-            fieldName = "mService";
-            break;
-        case FrameworkServiceKind::Credential:
-            ownerName = "android/credentials/CredentialManager";
-            interfaceName = "android/credentials/ICredentialManager";
-            signature = "Landroid/credentials/ICredentialManager;";
             fieldName = "mService";
             break;
         case FrameworkServiceKind::Fragments:
@@ -255,6 +239,18 @@ static void accessFrameworkService(JNIEnv *env, FrameworkServiceAccess *request)
             interfaceName = "android/app/FragmentController";
             signature = "Landroid/app/FragmentController;";
             fieldName = "mFragments";
+            break;
+        case FrameworkServiceKind::Credential:
+            ownerName = "android/credentials/CredentialManager";
+            interfaceName = "android/credentials/ICredentialManager";
+            signature = "Landroid/credentials/ICredentialManager;";
+            fieldName = "mService";
+            break;
+        case FrameworkServiceKind::Locale:
+            ownerName = "android/app/LocaleManager";
+            interfaceName = "android/app/ILocaleManager";
+            signature = "Landroid/app/ILocaleManager;";
+            fieldName = "mService";
             break;
         default:
             return;
@@ -322,23 +318,20 @@ static jobject frameworkServiceAccess(JNIEnv *env, jobject manager, jstring inte
     const bool permission = std::strcmp(name, "android.permission.IPermissionManager") == 0;
     const bool vibrator = std::strcmp(name, "android.os.IVibratorManagerService") == 0;
     const bool roleManager = std::strcmp(name, "android.app.role.IRoleManager") == 0;
-    const bool localeManager = std::strcmp(name, "android.app.ILocaleManager") == 0;
+    const bool locale = std::strcmp(name, "android.app.ILocaleManager") == 0;
     const bool connectivityManager = std::strcmp(name, "android.net.IConnectivityManager") == 0;
     const bool fragments = std::strcmp(name, "android.app.FragmentController") == 0;
     const bool credential = std::strcmp(name, "android.credentials.ICredentialManager") == 0;
     env->ReleaseStringUTFChars(interfaceName, name);
-    if ((!permission && !vibrator && !roleManager && !localeManager
-            && !connectivityManager && !credential && !fragments)
-            || (fragments && write)) {
-        return nullptr;
-    }
+    if ((!permission && !vibrator && !roleManager && !connectivityManager
+            && !fragments && !credential && !locale)
+            || (fragments && write)) return nullptr;
     const FrameworkServiceKind kind = permission ? FrameworkServiceKind::Permission
             : vibrator ? FrameworkServiceKind::Vibrator
             : roleManager ? FrameworkServiceKind::RoleManager
-            : localeManager ? FrameworkServiceKind::LocaleManager
             : connectivityManager ? FrameworkServiceKind::ConnectivityManager
-            : credential ? FrameworkServiceKind::Credential
-            : FrameworkServiceKind::Fragments;
+            : fragments ? FrameworkServiceKind::Fragments
+            : credential ? FrameworkServiceKind::Credential : FrameworkServiceKind::Locale;
 
     // The build disables C++ exceptions. pthread reports creation failure as an
     // error code, unlike std::thread's throwing constructor in this configuration.

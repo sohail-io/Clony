@@ -7,6 +7,7 @@ import android.util.Log;
 
 import java.lang.reflect.Method;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Objects;
 
 import black.android.location.BRILocationListener;
@@ -61,8 +62,74 @@ public class ILocationManagerProxy extends BinderInvocationStub {
                 return null;
             }
         }
+
+        if (BLocationManager.isFakeLocationEnable() && isLocationUpdateRegistration(method.getName())) {
+            Log.i(TAG, "Routing location update registration to clone mock package=" + packageName
+                    + " method=" + method.getName());
+            return routeMockLocationUpdates(method, args);
+        }
         
         return super.invoke(proxy, method, args);
+    }
+
+    private static boolean isLocationUpdateRegistration(String methodName) {
+        String normalized = methodName == null ? "" : methodName.toLowerCase(Locale.ROOT);
+        return normalized.equals("requestlocationupdates")
+                || normalized.equals("registerlocationlistener")
+                || normalized.equals("addlocationlistener");
+    }
+
+    private static Object routeMockLocationUpdates(Method method, Object[] args) {
+        BLocation location = BLocationManager.get().getLocation(
+                BActivityThread.getUserId(), BActivityThread.getAppPackageName());
+        if (location == null) {
+            Log.w(TAG, "Mock location is enabled without coordinates; skipping location updates");
+            return defaultReturnValue(method);
+        }
+
+        IInterface listener = findLocationListener(args);
+        if (listener == null) {
+            // Never invoke the platform provider while a clone mock is enabled.
+            Log.w(TAG, "No clone location listener found; suppressing the platform location request");
+            return defaultReturnValue(method);
+        }
+        BLocationManager.get().requestLocationUpdates(listener.asBinder());
+        return defaultReturnValue(method);
+    }
+
+    private static IInterface findLocationListener(Object[] args) {
+        IInterface onlyInterface = null;
+        int interfaceCount = 0;
+        if (args == null) return null;
+        for (Object arg : args) {
+            if (!(arg instanceof IInterface)) continue;
+            IInterface candidate = (IInterface) arg;
+            interfaceCount++;
+            onlyInterface = candidate;
+            try {
+                if ("android.location.ILocationListener".equals(
+                        candidate.asBinder().getInterfaceDescriptor())) {
+                    return candidate;
+                }
+            } catch (Throwable ignored) {
+                // Use the single-interface fallback only when the signature is unambiguous.
+            }
+        }
+        return interfaceCount == 1 ? onlyInterface : null;
+    }
+
+    private static Object defaultReturnValue(Method method) {
+        Class<?> type = method.getReturnType();
+        if (!type.isPrimitive() || type == Void.TYPE) return null;
+        if (type == Boolean.TYPE) return false;
+        if (type == Character.TYPE) return (char) 0;
+        if (type == Byte.TYPE) return (byte) 0;
+        if (type == Short.TYPE) return (short) 0;
+        if (type == Integer.TYPE) return 0;
+        if (type == Long.TYPE) return 0L;
+        if (type == Float.TYPE) return 0f;
+        if (type == Double.TYPE) return 0d;
+        return null;
     }
 
     @ProxyMethod("registerGnssStatusCallback")
@@ -81,7 +148,11 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                return BLocationManager.get().getLocation(BActivityThread.getUserId(), BActivityThread.getAppPackageName()).convert2SystemLocation();
+                BLocation location = BLocationManager.get().getLocation(
+                        BActivityThread.getUserId(), BActivityThread.getAppPackageName());
+                if (location != null) return location.convert2SystemLocation();
+                Log.w(TAG, "Mock location is enabled without coordinates; returning null for getLastLocation");
+                return null;
             }
             
             
@@ -103,7 +174,11 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                return BLocationManager.get().getLocation(BActivityThread.getUserId(), BActivityThread.getAppPackageName()).convert2SystemLocation();
+                BLocation location = BLocationManager.get().getLocation(
+                        BActivityThread.getUserId(), BActivityThread.getAppPackageName());
+                if (location != null) return location.convert2SystemLocation();
+                Log.w(TAG, "Mock location is enabled without coordinates; returning null for getLastKnownLocation");
+                return null;
             }
             
             
@@ -125,11 +200,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if (BLocationManager.isFakeLocationEnable()) {
-                if (args[1] instanceof IInterface) {
-                    IInterface listener = (IInterface) args[1];
-                    BLocationManager.get().requestLocationUpdates(listener.asBinder());
-                    return 0;
-                }
+                return routeMockLocationUpdates(method, args);
             }
             
             
@@ -171,7 +242,7 @@ public class ILocationManagerProxy extends BinderInvocationStub {
                     BRProviderProperties.get(providerProperties)._set_mHasCellRequirement(false);
                 }
             }
-            return method.invoke(who, args);
+            return providerProperties;
         }
     }
 
@@ -212,7 +283,11 @@ public class ILocationManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String provider = (String) args[0];
-            return Objects.equals(provider, LocationManager.GPS_PROVIDER);
+            if (BLocationManager.isFakeLocationEnable()) {
+                return Objects.equals(provider, LocationManager.GPS_PROVIDER)
+                        || Objects.equals(provider, LocationManager.NETWORK_PROVIDER);
+            }
+            return method.invoke(who, args);
         }
     }
 

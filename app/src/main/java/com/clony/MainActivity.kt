@@ -3,9 +3,11 @@ package com.clony
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.app.PendingIntent
 import android.content.pm.LauncherApps
 import android.os.Bundle
 import android.os.Process
@@ -41,6 +43,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -76,6 +80,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
@@ -87,13 +92,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.core.graphics.drawable.IconCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.activity.result.contract.ActivityResultContracts
 import com.clony.ui.theme.ClonyTheme
+import com.clony.ui.theme.ProxyCountryLime
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -115,8 +123,6 @@ import top.niunaijun.blackbox.core.network.CloneProxyConfig
 import top.niunaijun.blackbox.core.network.CloneProxyStore
 import top.niunaijun.blackbox.fake.service.VirtualDeviceIdentity
 import top.niunaijun.blackbox.fake.frameworks.BAccountManager
-import top.niunaijun.blackbox.fake.frameworks.BLocationManager
-import top.niunaijun.blackbox.entity.location.BLocation
 import java.util.Locale
 import java.util.UUID
 import io.nekohasekai.sagernet.database.ProxyEntity
@@ -129,6 +135,9 @@ private const val MAX_COPIES_PER_APP = 10
 internal const val ACTION_OPEN_CLONE = "com.clony.action.OPEN_CLONE"
 internal const val EXTRA_CLONE_PACKAGE = "com.clony.extra.CLONE_PACKAGE"
 internal const val EXTRA_CLONE_USER_ID = "com.clony.extra.CLONE_USER_ID"
+internal const val ACTION_SHORTCUT_PINNED = "com.clony.action.SHORTCUT_PINNED"
+internal const val EXTRA_SHORTCUT_LABEL = "com.clony.extra.SHORTCUT_LABEL"
+private const val SHORTCUT_PREFERENCES = "clone_shortcuts"
 private const val TRACE_TAG = "ClonyTrace"
 
 private enum class CloneFeatureScreen {
@@ -147,7 +156,8 @@ private data class CloneProxyProfileOption(
 private data class CloneProxyDisplay(
     val applied: Boolean,
     val ipv4: String?,
-    val lookupComplete: Boolean
+    val lookupComplete: Boolean,
+    val countryName: String? = null
 )
 
 private data class CloneProxyLookupKey(
@@ -168,7 +178,7 @@ private fun CloneProxyConfig.lookupKey() = CloneProxyLookupKey(
     password = password
 )
 
-private fun ProxyEntity.toCloneProxyConfig(): CloneProxyConfig {
+internal fun ProxyEntity.toCloneProxyConfig(): CloneProxyConfig {
     val bean = requireBean()
     val host = bean.serverAddress
     val port = bean.serverPort
@@ -248,6 +258,8 @@ class MainActivity : ComponentActivity() {
     private val hardwareIdentitySettingsMutex = Mutex()
     private var launcherQueue = LauncherInstallQueue()
     private var waitingForInstallPermission = false
+    private val pendingHomeShortcutPins = mutableListOf<AppTile>()
+    private var homeShortcutPinInFlight = false
     private val launcherPermissionResult = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
@@ -256,7 +268,7 @@ class MainActivity : ComponentActivity() {
             advanceLauncherQueue()
         } else {
             launcherQueue.complete(false)
-            showInfo("Copies were created. Allow installs from TikViral, then choose Install copy APK to add their app entries.")
+            showInfo("Copies were created. Allow installs from TikViral, then choose Install launcher to add their app icons.")
         }
     }
     private val launcherInstallResult = registerForActivityResult(
@@ -264,14 +276,13 @@ class MainActivity : ComponentActivity() {
     ) {
         val current = launcherQueue.active
         val installed = current != null && CloneLaunchers.isInstalled(this, current)
-        current?.let { CloneLaunchers.deletePendingArtifact(this, it) }
         launcherQueue.complete(installed)
         refreshApps()
         if (installed) {
-            if (launcherQueue.pending.isEmpty()) showInfo("Copy APKs installed. Each one opens its assigned copy with its saved overrides.")
+            if (launcherQueue.pending.isEmpty()) showInfo("Copy app icons installed. Each one opens its assigned copy.")
             else advanceLauncherQueue()
         } else {
-            showInfo("The copy was created, but its APK wasn't installed. Open its settings to retry the install.")
+            showInfo("The copy was created, but its app icon wasn't installed. Use Install launcher to try again.")
         }
     }
 
@@ -338,13 +349,13 @@ class MainActivity : ComponentActivity() {
                     onOpenClone = ::openClone,
                     onRestartClone = ::restartClone,
                     onCreateCopies = ::createCopies,
-                    onInstallLauncher = ::installLauncher,
                     onInstallIntoContainer = ::installIntoContainer,
-                    onSaveBuildProps = ::saveBuildProps,
+                    onSaveBuildPropsTemplate = ::saveBuildPropsTemplate,
                     onSaveNetworkIdentitySettings = ::saveNetworkIdentitySettings,
                     onSaveHardwareIdentitySettings = ::saveHardwareIdentitySettings,
                     onSaveRecaptchaWorkaround = ::saveRecaptchaWorkaround,
                     onSaveCloneProxy = ::saveCloneProxy,
+                    onPinClone = { tile -> pinCloneShortcut(tile) },
                     onDeleteClone = ::deleteClone
                 )
             }
@@ -360,30 +371,6 @@ class MainActivity : ComponentActivity() {
 
     private fun canInstallLaunchers() =
         android.os.Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()
-
-    private fun isPackageInstalled(packageName: String): Boolean = runCatching {
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            packageManager.getPackageInfo(
-                packageName,
-                android.content.pm.PackageManager.PackageInfoFlags.of(0)
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            packageManager.getPackageInfo(packageName, 0)
-        }
-        true
-    }.getOrDefault(false)
-
-    private fun ensureClonePackageAlias(sourcePackage: String, userId: Int, copyNumber: Int): String? {
-        ClonePackageNameStore.read(this, sourcePackage, userId)?.let { return it }
-        var aliasNumber = copyNumber.coerceAtLeast(1)
-        var alias = ClonePackageNameStore.suggestedName(sourcePackage, aliasNumber)
-        while (ClonePackageNameStore.resolve(this, alias) != null || isPackageInstalled(alias)) {
-            aliasNumber++
-            alias = ClonePackageNameStore.suggestedName(sourcePackage, aliasNumber)
-        }
-        return alias.takeIf { ClonePackageNameStore.write(this, sourcePackage, userId, it) }
-    }
 
     private fun advanceLauncherQueue() {
         if (waitingForInstallPermission || launcherQueue.active != null) return
@@ -401,18 +388,7 @@ class MainActivity : ComponentActivity() {
                 return
             }
             val next = launcherQueue.startNext { CloneLaunchers.isInstalled(this, it) } ?: return
-            lifecycleScope.launch {
-                try {
-                    val installIntent = withContext(Dispatchers.IO) {
-                        CloneLaunchers.installIntent(this@MainActivity, next)
-                    }
-                    launcherInstallResult.launch(installIntent)
-                } catch (error: Exception) {
-                    CloneLaunchers.deletePendingArtifact(this@MainActivity, next)
-                    launcherQueue.complete(false)
-                    showError("Copies were created, but their APK setup couldn't start: ${error.message.orEmpty()}", null)
-                }
-            }
+            launcherInstallResult.launch(CloneLaunchers.installIntent(this, next))
         } catch (error: Exception) {
             waitingForInstallPermission = false
             launcherQueue.complete(false)
@@ -441,6 +417,10 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         logLifecycle("onResume")
+        if (homeShortcutPinInFlight) {
+            homeShortcutPinInFlight = false
+            advanceHomeShortcutPins()
+        }
         refreshApps()
         syncOutdatedClones()
     }
@@ -561,7 +541,6 @@ class MainActivity : ComponentActivity() {
                             val activity = activities.firstOrNull() ?: return@flatMap emptyList()
                             if (packageName == this@MainActivity.packageName ||
                                 LauncherRegistry.slot(packageName) != null ||
-                                LegacyApkCloneStore.containsInstalledLegacyClone(this@MainActivity, packageName) ||
                                 ClonePackageNameStore.resolve(this@MainActivity, packageName) != null
                             ) {
                                 return@flatMap emptyList()
@@ -586,15 +565,12 @@ class MainActivity : ComponentActivity() {
                                     )
                                 } else {
                                     copyUserIds.map { userId ->
-                                        val copyNumber = CloneCopyNameStore.assign(
-                                            this@MainActivity,
-                                            packageName,
-                                            userId,
-                                            ClonePackageNameStore.read(this@MainActivity, packageName, userId)
+                                        // Preserve launcher APKs installed by older versions. New copies
+                                        // use Android's pinned shortcut so their icon and name match the app.
+                                        val launcher = CloneLaunchers.existing(this@MainActivity, packageName, userId)
+                                        val customPackageName = ClonePackageNameStore.read(
+                                            this@MainActivity, packageName, userId
                                         )
-                                        val customPackageName = ensureClonePackageAlias(packageName, userId, copyNumber)
-                                        val launcher = customPackageName
-                                            ?: CloneLaunchers.existing(this@MainActivity, packageName, userId)
                                         AppTile(
                                             packageName = packageName,
                                             label = label,
@@ -602,7 +578,9 @@ class MainActivity : ComponentActivity() {
                                             virtualUserId = userId,
                                             launcherPackage = launcher,
                                             launcherInstalled = launcher != null && CloneLaunchers.isInstalled(this@MainActivity, launcher),
-                                            copyNumber = copyNumber,
+                                            copyNumber = CloneCopyNameStore.assign(
+                                                this@MainActivity, packageName, userId, customPackageName
+                                            ),
                                             copyCount = copyUserIds.size,
                                             hasSplitApks = hasSplitApks,
                                             customPackageName = customPackageName
@@ -628,6 +606,10 @@ class MainActivity : ComponentActivity() {
         if (busyPackageState.value != null) {
             Log.w(TRACE_TAG, "clone_open rejected reason=busy package=" + tile.packageName + " userId=" + userId +
                 " busyPackage=" + busyPackageState.value)
+            return
+        }
+        cloneLaunchBlockMessage(tile.packageName)?.let { message ->
+            showInfo(message)
             return
         }
         runCatching {
@@ -681,6 +663,112 @@ class MainActivity : ComponentActivity() {
     }
 
 
+    private fun pinCloneShortcut(tile: AppTile): Boolean {
+        val userId = tile.virtualUserId ?: return false
+        val pinSupported = ShortcutManagerCompat.isRequestPinShortcutSupported(this)
+        Log.i(TRACE_TAG, "shortcut_pin stage=begin package=${tile.packageName} userId=$userId supported=$pinSupported")
+        if (!pinSupported) {
+            showError("The current launcher doesn't support adding home screen icons.", null)
+            return false
+        }
+
+        val shortcutLabel = tile.displayName
+        val shortcutId = "clone-${UUID.nameUUIDFromBytes("${tile.packageName}:$userId".toByteArray())}"
+        // Use a dedicated transient task for the shortcut launch bridge.
+        val launchIntent = Intent(this, CloneShortcutActivity::class.java).apply {
+            action = ACTION_OPEN_CLONE
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+                Intent.FLAG_ACTIVITY_NO_ANIMATION
+            putExtra(EXTRA_CLONE_PACKAGE, tile.packageName)
+            putExtra(EXTRA_CLONE_USER_ID, userId)
+        }
+        val shortcut = runCatching {
+            androidx.core.content.pm.ShortcutInfoCompat.Builder(this, shortcutId)
+                .setShortLabel(shortcutLabel.take(25))
+                .setLongLabel(shortcutLabel)
+                .setIcon(IconCompat.createWithBitmap(tile.icon.asAndroidBitmap()))
+                .setActivity(ComponentName(this, CloneShortcutActivity::class.java))
+                .setIntent(launchIntent)
+                .build()
+        }.getOrElse { error ->
+            Log.e(TRACE_TAG, "shortcut_pin stage=build_failed package=${tile.packageName} userId=$userId", error)
+            showError(error.message?.takeIf(String::isNotBlank) ?: "Couldn't create the home screen icon.", null)
+            return false
+        }
+        val callbackIntent = Intent(this, ShortcutPinResultReceiver::class.java).apply {
+            action = ACTION_SHORTCUT_PINNED
+            putExtra(EXTRA_SHORTCUT_LABEL, shortcutLabel)
+        }
+        val callback = PendingIntent.getBroadcast(
+            this,
+            shortcutId.hashCode(),
+            callbackIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        // Publish the shortcut first so launcher implementations that resolve home-screen
+        // shortcuts through LauncherApps can look up this ID when the user taps the pinned icon.
+        runCatching {
+            ShortcutManagerCompat.addDynamicShortcuts(this, listOf(shortcut))
+        }.onSuccess {
+            Log.i(TRACE_TAG, "shortcut_pin stage=dynamic_publish_ok package=${tile.packageName} userId=$userId shortcutId=$shortcutId")
+        }.onFailure {
+            Log.e(TRACE_TAG, "shortcut_pin stage=dynamic_publish_failed package=${tile.packageName} userId=$userId shortcutId=$shortcutId", it)
+        }
+        val alreadyPinned = runCatching {
+            ShortcutManagerCompat.getShortcuts(this, ShortcutManagerCompat.FLAG_MATCH_PINNED)
+                .any { it.id == shortcutId }
+        }.onFailure {
+            Log.e(TRACE_TAG, "shortcut_pin stage=query_pinned_failed package=${tile.packageName} userId=$userId shortcutId=$shortcutId", it)
+        }.getOrDefault(false)
+        Log.i(TRACE_TAG, "shortcut_pin stage=checked_existing package=${tile.packageName} userId=$userId shortcutId=$shortcutId alreadyPinned=$alreadyPinned")
+        if (alreadyPinned) {
+            showInfo("$shortcutLabel already has a home screen icon.")
+            return false
+        }
+        val requested = runCatching {
+            ShortcutManagerCompat.requestPinShortcut(this, shortcut, callback.intentSender)
+        }.onFailure {
+            Log.e(TRACE_TAG, "shortcut_pin stage=request_failed package=${tile.packageName} userId=$userId shortcutId=$shortcutId", it)
+        }.getOrDefault(false)
+        Log.i(TRACE_TAG, "shortcut_pin stage=request_result package=${tile.packageName} userId=$userId shortcutId=$shortcutId requested=$requested")
+        if (requested) {
+            val stored = getSharedPreferences(SHORTCUT_PREFERENCES, MODE_PRIVATE).edit()
+                .putString(shortcutPreferenceKey(tile.packageName, userId), shortcutId)
+                .commit()
+            Log.i(TRACE_TAG, "shortcut_pin stage=preference_saved package=${tile.packageName} userId=$userId shortcutId=$shortcutId stored=$stored")
+        } else {
+            showError("The launcher couldn't add this copy icon.", null)
+        }
+        return requested
+    }
+
+    private fun queueHomeShortcutsForCopies(source: AppTile, userIds: List<Int>) {
+        pendingHomeShortcutPins.clear()
+        userIds.forEach { userId ->
+            pendingHomeShortcutPins += source.copy(
+                virtualUserId = userId,
+                copyNumber = CloneCopyNameStore.assign(
+                    this,
+                    source.packageName,
+                    userId,
+                    ClonePackageNameStore.read(this, source.packageName, userId)
+                )
+            )
+        }
+        advanceHomeShortcutPins()
+    }
+
+    /** Ask for one home-screen pin at a time; returning from the launcher advances the queue. */
+    private fun advanceHomeShortcutPins() {
+        if (homeShortcutPinInFlight) return
+        while (pendingHomeShortcutPins.isNotEmpty()) {
+            val next = pendingHomeShortcutPins.removeAt(0)
+            homeShortcutPinInFlight = true
+            if (pinCloneShortcut(next)) return
+            homeShortcutPinInFlight = false
+        }
+    }
+
     private fun deleteClone(tile: AppTile) {
         val userId = tile.virtualUserId ?: return
         if (busyPackageState.value != null) return
@@ -700,7 +788,7 @@ class MainActivity : ComponentActivity() {
                     runtime.stopPackage(tile.packageName, userId)
                     Log.i(TRACE_TAG, "clone_delete stage=stop_complete package=${tile.packageName} userId=$userId")
                     runCatching {
-                        applySpoofLocation(tile.packageName, userId, CloneSpoofLocationSettings())
+                        disableSpoofLocationOverride(tile.packageName, userId)
                     }.onFailure {
                         Log.w(TRACE_TAG, "clone_delete stage=spoof_location_disable_failed package=${tile.packageName} userId=$userId", it)
                     }
@@ -796,9 +884,9 @@ class MainActivity : ComponentActivity() {
                 } ?: false
                 showInfo(
                     if (launcherUninstallRequested) {
-                        "Deleted $label and its virtual app data. Confirm Android's prompt to uninstall its copy APK."
+                        "Deleted $label and its app data. Its Home screen shortcut is disabled. Confirm Android's prompt to remove its ADB package alias."
                     } else {
-                        "Deleted $label and its virtual app data."
+                        "Deleted $label and its app data. Its pinned Home screen shortcut is disabled."
                     }
                 )
             } catch (error: Throwable) {
@@ -837,7 +925,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun saveBuildProps(tile: AppTile, userId: Int?, props: CloneBuildProps) {
+    private fun saveBuildPropsTemplate(tile: AppTile, props: CloneBuildProps) {
         val normalized = props.normalized()
         if (!CloneBuildPropsStore.isValid(normalized.toValues())) {
             showError("Build properties contain an invalid value.", null)
@@ -846,24 +934,13 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val saved = withContext(Dispatchers.IO) {
-                    if (userId == null) {
-                        CloneBuildPropsStore.writeTemplate(this@MainActivity, tile.packageName, normalized.toValues())
-                    } else {
-                        CloneBuildPropsStore.write(this@MainActivity, tile.packageName, userId, normalized.toValues())
-                    }
+                    CloneBuildPropsStore.writeTemplate(this@MainActivity, tile.packageName, normalized.toValues())
                 }
                 if (!saved) error("Couldn't save the build properties.")
-                if (userId != null) withContext(Dispatchers.IO) {
-                    BlackBoxCore.get().stopPackage(tile.packageName, userId)
-                }
                 val status = if (normalized.overrideCount == 0) "reset" else "saved"
-                showInfo(if (userId == null) {
-                    "Build props $status for future ${tile.label} copies."
-                } else {
-                    "Build props $status for ${tile.displayName}. They will apply the next time its APK opens the copy."
-                })
+                showInfo("Build props " + status + " for future " + tile.label + " clones.")
             } catch (error: Throwable) {
-                Log.e(TRACE_TAG, "build_props_save failed package=${tile.packageName} userId=$userId", error)
+                Log.e(TRACE_TAG, "build_props_template_save failed package=" + tile.packageName, error)
                 showError(error.message?.takeIf(String::isNotBlank) ?: "Couldn't save build props.", null)
             }
         }
@@ -911,9 +988,18 @@ class MainActivity : ComponentActivity() {
                                 this@MainActivity, tile.packageName, settings.toStoreOptions()
                             )
                         } else {
-                            CloneNetworkIdentityStore.write(
-                                this@MainActivity, tile.packageName, userId, settings.toStoreOptions()
+                            val options = networkIdentityOptionsForClone(tile.packageName, userId, settings)
+                            val networkSaved = CloneNetworkIdentityStore.write(
+                                this@MainActivity, tile.packageName, userId, options
                             )
+                            if (!networkSaved) return@withContext false
+                            val location = CloneSpoofLocationSettings()
+                            if (!CloneSpoofLocationStore.write(
+                                    this@MainActivity, tile.packageName, userId, location
+                                )
+                            ) return@withContext false
+                            disableSpoofLocationOverride(tile.packageName, userId)
+                            true
                         }
                     }
                     if (!saved) error("Couldn't save the network identity settings.")
@@ -939,6 +1025,30 @@ class MainActivity : ComponentActivity() {
                 ).show()
             }
         }
+    }
+
+    /** Materialize a copy-specific line number before its SIM profile is installed. */
+    private fun networkIdentityOptionsForClone(
+        packageName: String,
+        userId: Int,
+        settings: CloneNetworkIdentitySettings
+    ): CloneNetworkIdentityStore.Options {
+        val base = settings.toStoreOptions()
+        if (!base.simulateSimProfile) return base
+        if (!base.simCountryIso.matches(Regex("(?i)[a-z]{2}"))) {
+            error("Choose a supported SIM country before creating this copy.")
+        }
+        val hasCarrier = base.simCarrierName.isNotBlank()
+        val hasOperatorCode = base.simOperatorCode.matches(Regex("[0-9]{5,6}"))
+        if (!hasCarrier && base.simOperatorCode.isBlank()) return base
+        if (!hasCarrier || !hasOperatorCode || !base.simCountryIso.matches(Regex("(?i)[a-z]{2}"))) {
+            error("The saved SIM carrier profile is incomplete. Choose a bundled country and carrier again.")
+        }
+        val phoneNumber = VirtualDeviceIdentity.getProfilePhoneNumber(
+            this, packageName, userId, base.simCountryIso
+        )?.takeIf { it.matches(Regex("\\+[1-9][0-9]{7,14}")) }
+            ?: error("Couldn't prepare a synthetic phone number for ${simCountryName(base.simCountryIso)}.")
+        return settings.toStoreOptions(phoneNumber)
     }
 
     private fun saveHardwareIdentitySettings(
@@ -1037,13 +1147,22 @@ class MainActivity : ComponentActivity() {
                         proxyCheckFailed = true
                         compareCloneProxyProtocols(config).also { proxyCheckFailed = false }
                     }
-                    val selectedConfig = test?.config ?: CloneProxyConfig.parse(0, "")
+                    val selectedConfig = test?.config?.withProfileId(savedProfile?.id ?: 0L)
+                        ?: CloneProxyConfig.parse(0, "")
                     val previousProxy = CloneProxyStore.read(this@MainActivity, tile.packageName, userId)
                     // A transport change on the same endpoint preserves this copy's region and GPS.
                     if (previousProxy.type != 0 && selectedConfig.type != 0 &&
                         previousProxy.sameProxyEndpoint(selectedConfig)
                     ) {
                         CloneProxyStore.save(this@MainActivity, tile.packageName, userId, selectedConfig)
+                        val disabledLocation = CloneSpoofLocationSettings()
+                        if (!CloneSpoofLocationStore.write(
+                                this@MainActivity, tile.packageName, userId, disabledLocation
+                            )
+                        ) {
+                            error("Couldn't clear the copy's previous mock location.")
+                        }
+                        disableSpoofLocationOverride(tile.packageName, userId)
                         BlackBoxCore.get().stopPackage(tile.packageName, userId)
                         return@withContext selectedConfig to test?.summary
                     }
@@ -1066,7 +1185,7 @@ class MainActivity : ComponentActivity() {
                                 this@MainActivity, tile.packageName, userId, defaultLocation
                             )
                         ) {
-                            error("Couldn't clear the previous proxy location.")
+                            error("Couldn't clear the copy's previous mock location.")
                         }
                     } catch (error: Throwable) {
                         runCatching {
@@ -1081,11 +1200,11 @@ class MainActivity : ComponentActivity() {
                             CloneSpoofLocationStore.write(
                                 this@MainActivity, tile.packageName, userId, previousLocation
                             )
-                            applySpoofLocation(tile.packageName, userId, previousLocation)
+                            disableSpoofLocationOverride(tile.packageName, userId)
                         }
                         throw error
                     }
-                    applySpoofLocation(tile.packageName, userId, defaultLocation)
+                    disableSpoofLocationOverride(tile.packageName, userId)
                     BlackBoxCore.get().stopPackage(tile.packageName, userId)
                     selectedConfig to test?.summary
                 }
@@ -1116,26 +1235,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun applySpoofLocation(
-        packageName: String,
-        userId: Int,
-        settings: CloneSpoofLocationSettings
-    ) {
-        val normalized = settings.normalized()
-        val locationManager = BLocationManager.get()
-        if (normalized.enabled && normalized.hasValidCoordinates) {
-            locationManager.setLocation(
-                userId,
-                packageName,
-                BLocation(normalized.latitude!!, normalized.longitude!!)
-            )
-            locationManager.setPattern(userId, packageName, BLocationManager.OWN_MODE)
-            Log.i(TRACE_TAG, "clone_feed_identity event=location_override package=$packageName userId=$userId enabled=true coordinates_logged=false")
-        } else {
-            locationManager.setPattern(userId, packageName, BLocationManager.CLOSE_MODE)
-            Log.i(TRACE_TAG, "clone_feed_identity event=location_override package=$packageName userId=$userId enabled=false")
-        }
+    private fun disableSpoofLocationOverride(packageName: String, userId: Int) {
+        CloneSpoofLocationStore.disableVirtualOverride(packageName, userId)
+        Log.i(TRACE_TAG, "clone_feed_identity event=location_override package=$packageName userId=$userId enabled=false")
     }
+
+    private fun shortcutPreferenceKey(packageName: String, userId: Int) = "$packageName:$userId"
 
     private fun createCopies(
         tile: AppTile,
@@ -1163,10 +1268,6 @@ class MainActivity : ComponentActivity() {
             showError("Those package names are already in use. Choose unique names for the copies.", null)
             return
         }
-        if (requestedPackageNames.any(::isPackageInstalled)) {
-            showError("One of those package names is already installed. Choose a different name for each copy.", null)
-            return
-        }
         val currentCount = appsState.value
             .filter { it.packageName == tile.packageName && it.isCloned }
             .mapNotNull { it.virtualUserId }
@@ -1182,8 +1283,7 @@ class MainActivity : ComponentActivity() {
         showProgress(tile.packageName, "Creating $copiesToCreate ${tile.label} ${if (copiesToCreate == 1) "copy" else "copies"}…")
         lifecycleScope.launch {
             try {
-                val googleServicesAvailable = withContext(Dispatchers.IO) {
-                    val defaultLocation = CloneSpoofLocationSettings()
+                val (createdUserIds, googleServicesAvailable) = withContext(Dispatchers.IO) {
                     val runtime = BlackBoxCore.get()
                     val users = runtime.getUsers().orEmpty()
                     if (!CloneBuildPropsStore.writeTemplate(
@@ -1238,11 +1338,16 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 error("Couldn't save build properties for copy ${index + 1}.")
                             }
+                            val networkOptions = networkIdentityOptionsForClone(
+                                tile.packageName,
+                                user.id,
+                                identitySettings.copy(matchProxyRegion = false, proxyCountryIso = "")
+                            )
                             if (!CloneNetworkIdentityStore.write(
                                     this@MainActivity,
                                     tile.packageName,
                                     user.id,
-                                    identitySettings.copy(matchProxyRegion = false, proxyCountryIso = "").toStoreOptions()
+                                    networkOptions
                                 )
                             ) {
                                 error("Couldn't save network identity settings for copy ${index + 1}.")
@@ -1272,16 +1377,17 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 error("Couldn't save the reCAPTCHA preference for copy ${index + 1}.")
                             }
+                            val cloneLocation = CloneSpoofLocationSettings()
                             if (!CloneSpoofLocationStore.write(
                                     this@MainActivity,
                                     tile.packageName,
                                     user.id,
-                                    defaultLocation
+                                    cloneLocation
                                 )
                             ) {
                                 error("Couldn't save the location setting for copy ${index + 1}.")
                             }
-                            applySpoofLocation(tile.packageName, user.id, defaultLocation)
+                            disableSpoofLocationOverride(tile.packageName, user.id)
                             val packageInstallStarted = SystemClock.elapsedRealtime()
                             Log.i(TRACE_TAG, "clone_create stage=package_install_begin package=${tile.packageName} userId=${user.id}")
                             val result = runtime.installInstalledPackageAsUser(tile.packageName, user.id)
@@ -1313,7 +1419,7 @@ class MainActivity : ComponentActivity() {
                                     tile.packageName + " userId=" + user.id + " reason=" + googleServices.msg)
                             }
                         }
-                        allGoogleServicesAvailable
+                        createdUserIds.toList() to allGoogleServicesAvailable
                     } catch (error: Throwable) {
                         createdUserIds.asReversed().forEach { createdUserId ->
                             runCatching {
@@ -1343,11 +1449,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             runCatching {
-                                applySpoofLocation(
-                                    tile.packageName,
-                                    createdUserId,
-                                    CloneSpoofLocationSettings()
-                                )
+                                disableSpoofLocationOverride(tile.packageName, createdUserId)
                                 CloneSpoofLocationStore.delete(
                                     this@MainActivity,
                                     tile.packageName,
@@ -1375,12 +1477,11 @@ class MainActivity : ComponentActivity() {
                 }
                 showInfo(
                     "Created $copiesToCreate ${tile.label} ${if (copiesToCreate == 1) "copy" else "copies"}. " +
-                        "Installing their APK app icons now; each opens its copy in TikViral with the saved overrides." +
+                        "Confirm each Home screen prompt to add its icon with the original app name and icon." +
                         googleServicesNotice
                 )
-                launcherQueue.add(requestedPackageNames)
-                advanceLauncherQueue()
                 Log.i(TRACE_TAG, "clone_create event=complete result=success package=${tile.packageName} copies=$copiesToCreate elapsed_ms=${SystemClock.elapsedRealtime() - cloneCreateStarted}")
+                queueHomeShortcutsForCopies(tile, createdUserIds)
             } catch (error: Throwable) {
                 Log.w(TRACE_TAG, "clone_create event=complete result=failure package=${tile.packageName} copies=$copiesToCreate error_type=${error.javaClass.simpleName} elapsed_ms=${SystemClock.elapsedRealtime() - cloneCreateStarted}")
                 val detail = error.message?.takeIf(String::isNotBlank)
@@ -1425,7 +1526,6 @@ class MainActivity : ComponentActivity() {
                     val networkSettings = CloneNetworkIdentitySettings.fromStore(
                         CloneNetworkIdentityStore.readTemplate(this@MainActivity, tile.packageName)
                     ).copy(matchProxyRegion = false, proxyCountryIso = "")
-                    val defaultLocation = CloneSpoofLocationSettings()
                     val runtime = BlackBoxCore.get()
                     if (runtime.getUsers().orEmpty().none { it.id == userId }) {
                         error("Container $userId no longer exists.")
@@ -1443,8 +1543,8 @@ class MainActivity : ComponentActivity() {
                             CloneBuildPropsStore.readTemplate(this@MainActivity, tile.packageName))) {
                         error("Couldn't save build properties for ${tile.label}.")
                     }
-                    if (!CloneNetworkIdentityStore.write(this@MainActivity, tile.packageName, userId,
-                            networkSettings.toStoreOptions())) {
+                    val networkOptions = networkIdentityOptionsForClone(tile.packageName, userId, networkSettings)
+                    if (!CloneNetworkIdentityStore.write(this@MainActivity, tile.packageName, userId, networkOptions)) {
                         error("Couldn't save network settings for ${tile.label}.")
                     }
                     if (!CloneHardwareIdentityStore.write(this@MainActivity, tile.packageName, userId,
@@ -1464,13 +1564,14 @@ class MainActivity : ComponentActivity() {
                     Log.i(TRACE_TAG, "container_add stage=package_install_complete package=${tile.packageName} userId=$userId success=${install.success} elapsed_ms=${SystemClock.elapsedRealtime() - packageInstallStarted}")
                     if (!install.success) error(install.msg?.takeIf(String::isNotBlank)
                         ?: "The runtime couldn't add ${tile.label} to this container.")
+                    val cloneLocation = CloneSpoofLocationSettings()
                     if (!CloneSpoofLocationStore.write(
-                            this@MainActivity, tile.packageName, userId, defaultLocation
+                            this@MainActivity, tile.packageName, userId, cloneLocation
                         )) {
                         runtime.uninstallPackageAsUser(tile.packageName, userId)
                         error("Couldn't save the location setting for ${tile.label}.")
                     }
-                    applySpoofLocation(tile.packageName, userId, defaultLocation)
+                    disableSpoofLocationOverride(tile.packageName, userId)
                     if (!ClonePackageNameStore.write(this@MainActivity, tile.packageName, userId,
                             proposedPackageName)) {
                         runtime.uninstallPackageAsUser(tile.packageName, userId)
@@ -1552,6 +1653,21 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+private fun CloneHeaderBackButton(onClick: () -> Unit) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp)
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_clone_header_back),
+            contentDescription = "Back",
+            tint = Color.White,
+            modifier = Modifier.size(28.dp)
+        )
+    }
+}
+
+@Composable
 @OptIn(ExperimentalMaterial3Api::class)
 private fun ClonyHomeRedesigned(
     apps: List<AppTile>,
@@ -1567,16 +1683,17 @@ private fun ClonyHomeRedesigned(
     onOpenClone: (AppTile) -> Unit,
     onRestartClone: (AppTile) -> Unit,
     onCreateCopies: (AppTile, List<String>, CloneBuildProps, CloneNetworkIdentitySettings, CloneHardwareIdentitySettings, Boolean) -> Unit,
-    onInstallLauncher: (AppTile) -> Unit,
     onInstallIntoContainer: (AppTile, Int) -> Unit,
-    onSaveBuildProps: (AppTile, Int?, CloneBuildProps) -> Unit,
+    onSaveBuildPropsTemplate: (AppTile, CloneBuildProps) -> Unit,
     onSaveNetworkIdentitySettings: (AppTile, Int?, CloneNetworkIdentitySettings) -> Unit,
     onSaveHardwareIdentitySettings: (AppTile, Int?, CloneHardwareIdentitySettings) -> Unit,
     onSaveRecaptchaWorkaround: (AppTile, Int?, Boolean) -> Unit,
     onSaveCloneProxy: (AppTile, ProxyEntity?) -> Unit,
+    onPinClone: (AppTile) -> Unit,
     onDeleteClone: (AppTile) -> Unit
 ) {
     var selectedTab by remember { mutableStateOf(0) }
+    var proxyRefreshRevision by remember { mutableStateOf(0) }
     var detailPackage by remember { mutableStateOf<String?>(null) }
     var editingClone by remember { mutableStateOf<AppTile?>(null) }
     var query by remember { mutableStateOf("") }
@@ -1584,6 +1701,7 @@ private fun ClonyHomeRedesigned(
     var proxySheetApp by remember { mutableStateOf<AppTile?>(null) }
     var containerChoiceApp by remember { mutableStateOf<AppTile?>(null) }
     var deleteApp by remember { mutableStateOf<AppTile?>(null) }
+    var permissionsApp by remember { mutableStateOf<AppTile?>(null) }
     var showBuildProps by remember { mutableStateOf(false) }
     var cloneFeatureScreen by remember { mutableStateOf(CloneFeatureScreen.CLONE_SETTINGS) }
     var cloneCount by remember { mutableStateOf(1) }
@@ -1652,6 +1770,8 @@ private fun ClonyHomeRedesigned(
                 lookupComplete = config == null
             )
         }
+        val tikTokCloneKeys = clones.filter { isTikTokProxyCountryPackage(it.packageName) }
+            .map(::cloneProxyKey).toSet()
         val proxyLookupLimit = Semaphore(4)
         val clonesByProxy = clones.mapNotNull { clone ->
             val key = cloneProxyKey(clone)
@@ -1668,15 +1788,26 @@ private fun ClonyHomeRedesigned(
                         TRACE_TAG,
                         "event=clone_ipv4_lookup_begin trace_id=$traceId clone_identities=$cloneIdentityLog proxy_type=${config.type}"
                     )
-                    val proxyIpv4 = proxyLookupLimit.withPermit {
+                    val displayExit = proxyLookupLimit.withPermit {
                         try {
-                            ProxyRegionResolver.detectPublicIpv4(config, traceId).also {
+                            val resolvedExit = if (cloneKeys.any(tikTokCloneKeys::contains)) {
+                                try {
+                                    ProxyRegionResolver.detectDisplayExit(config, traceId)
+                                } catch (_: java.io.IOException) {
+                                    // Country lookup failure must not take away the existing IPv4 indicator.
+                                    null
+                                }
+                            } else null
+                            (resolvedExit ?: ProxyDisplayExit(
+                                ProxyRegionResolver.detectPublicIpv4(config, traceId), null
+                            )).also {
                                 Log.i(
                                     TRACE_TAG,
                                     "event=clone_ipv4_lookup_complete trace_id=$traceId result=success clone_identities=$cloneIdentityLog"
                                 )
                             }
                         } catch (error: Exception) {
+                            if (error is kotlinx.coroutines.CancellationException) throw error
                             val detail = error.message
                                 ?.replace(Regex("[\\r\\n\\t ]+"), "_")
                                 ?.take(120)
@@ -1690,8 +1821,9 @@ private fun ClonyHomeRedesigned(
                     val updatedDisplays = cloneKeys.associateWith { key ->
                         CloneProxyDisplay(
                             applied = true,
-                            ipv4 = proxyIpv4,
-                            lookupComplete = true
+                            ipv4 = displayExit?.ipv4,
+                            lookupComplete = true,
+                            countryName = displayExit?.countryName.takeIf { key in tikTokCloneKeys }
                         )
                     }
                     withContext(Dispatchers.Main) {
@@ -1708,6 +1840,12 @@ private fun ClonyHomeRedesigned(
     }
     val occupiedNames = remember(apps) { apps.flatMap { listOfNotNull(it.packageName, it.customPackageName) }.toSet() }
     val detailApp = systemApps.firstOrNull { it.packageName == detailPackage }
+    val simProfileNumberUserId = remember(apps, editingClone?.virtualUserId) {
+        editingClone?.virtualUserId ?: runCatching {
+            val maxUserId = BlackBoxCore.get().getUsers().orEmpty().maxOfOrNull { it.id } ?: 0
+            maxOf(RUNTIME_USER_ID_START, maxUserId + 1)
+        }.getOrDefault(RUNTIME_USER_ID_START)
+    }
     val matchingApps = remember(systemApps, query) {
         if (query.isBlank()) systemApps else systemApps.filter {
             it.label.contains(query, true) || it.packageName.contains(query, true)
@@ -1794,10 +1932,7 @@ private fun ClonyHomeRedesigned(
         packageNames = packageNameDrafts(
             app, 1, occupiedNames, CloneCopyNameStore.nextNumber(context, app.packageName)
         )
-        buildProps = CloneBuildProps.fromValues(
-            cloneToEdit?.virtualUserId?.let { CloneBuildPropsStore.read(context, app.packageName, it) }
-                ?: CloneBuildPropsStore.readTemplate(context, app.packageName)
-        )
+        buildProps = CloneBuildProps.fromValues(CloneBuildPropsStore.readTemplate(context, app.packageName))
         val storedNetworkIdentity = CloneNetworkIdentitySettings.fromStore(
             cloneToEdit?.virtualUserId?.let { CloneNetworkIdentityStore.read(context, app.packageName, it) }
                 ?: CloneNetworkIdentityStore.readTemplate(context, app.packageName)
@@ -1851,13 +1986,10 @@ private fun ClonyHomeRedesigned(
             }
         },
         floatingActionButton = {
-            if (detailApp != null && editingClone == null &&
-                cloneFeatureScreen == CloneFeatureScreen.CLONE_SETTINGS
-            ) {
-                val actionEnabled = requestValid && busyPackageName == null
+            if (detailApp != null && cloneFeatureScreen == CloneFeatureScreen.CLONE_SETTINGS) {
                 FloatingActionButton(
                     onClick = {
-                        if (actionEnabled) {
+                        if (requestValid && busyPackageName == null) {
                             onCreateCopies(
                                 detailApp,
                                 namesForRequest,
@@ -1868,8 +2000,8 @@ private fun ClonyHomeRedesigned(
                             )
                         }
                     },
-                    containerColor = if (actionEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = if (actionEnabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                    containerColor = if (requestValid && busyPackageName == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = if (requestValid && busyPackageName == null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
                 ) {
                     Row(
                         Modifier.padding(horizontal = 18.dp),
@@ -1877,7 +2009,7 @@ private fun ClonyHomeRedesigned(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text("+", style = MaterialTheme.typography.titleLarge)
-                        Text("Create APK copy", fontWeight = FontWeight.Bold)
+                        Text("Clone", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1902,22 +2034,20 @@ private fun ClonyHomeRedesigned(
                         Text("Private app copies", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     TextButton(onClick = { context.startActivity(Intent(context, BatteryDiagnosticsActivity::class.java)) }) { Text("Diagnostics") }
-                    TextButton(onClick = onRefresh) { Text("Refresh") }
+                    TextButton(onClick = {
+                        if (selectedTab == 2) proxyRefreshRevision++
+                        onRefresh()
+                    }) { Text("Refresh") }
                 } else {
                     if (cloneFeatureScreen == CloneFeatureScreen.CLONE_SETTINGS) {
-                        TextButton(onClick = {
-                            detailPackage = null
-                            editingClone = null
-                        }) { Text("← Back") }
+                        CloneHeaderBackButton(onClick = { detailPackage = null; editingClone = null })
+                        Spacer(Modifier.width(8.dp))
                         Image(detailApp.icon, null, Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)))
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(detailApp.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                when {
-                                    editingClone != null -> editingClone?.let { "Editing ${it.displayName}" }.orEmpty()
-                                    else -> "APK copy settings"
-                                },
+                                editingClone?.let { "Editing " + it.displayName } ?: "System app",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1940,7 +2070,8 @@ private fun ClonyHomeRedesigned(
                         } else {
                             CloneFeatureScreen.CLONE_SETTINGS
                         }
-                        TextButton(onClick = { cloneFeatureScreen = backTarget }) { Text("← Back") }
+                        CloneHeaderBackButton(onClick = { cloneFeatureScreen = backTarget })
+                        Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(pageTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
@@ -1963,15 +2094,8 @@ private fun ClonyHomeRedesigned(
                         if (message != null) item {
                             HomeMessageCard(message, messageIsError, busyPackageName != null, retryPackageName, onCopyDiagnostics, onRetry, onMessageDismissed)
                         }
-                        item { Text("APK copy settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+                        item { Text("Cloning features", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
                         item {
-                            Text(
-                                "Each installed APK opens its own TikViral copy. Build, device, network, proxy, and location overrides apply to that copy.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                            item {
                             DetailActionCard(
                                 title = "Number of clones",
                                 description = when {
@@ -1982,26 +2106,23 @@ private fun ClonyHomeRedesigned(
                                 value = detailApp.copyCount.toString(),
                                 enabled = detailApp.copyCount < MAX_COPIES_PER_APP
                             ) { countSheetApp = detailApp }
-                            }
-                            if (containers.isNotEmpty() && detailApp.copyCount < MAX_COPIES_PER_APP) item {
+                        }
+                        if (containers.isNotEmpty() && detailApp.copyCount < MAX_COPIES_PER_APP) item {
                             DetailActionCard(
                                 title = "Add to an existing container",
                                 description = "Share a virtual container with other apps while keeping each app's data separate",
                                 value = "Choose"
                             ) { containerChoiceApp = detailApp }
-                            }
-                            item {
+                        }
+                        item {
                             DetailActionCard(
                                 "Build props",
-                                when {
-                                    buildProps.overrideCount == 0 -> "TikViral defaults will be used"
-                                    editingClone != null -> "${buildProps.overrideCount} custom values for this copy"
-                                    else -> "${buildProps.overrideCount} custom values for new copies"
-                                },
+                                if (buildProps.overrideCount == 0) "TikViral defaults will be used"
+                                else "${buildProps.overrideCount} custom values for new copies",
                                 "Edit"
                             ) { showBuildProps = true }
-                            }
-                            item {
+                        }
+                        item {
                             RecaptchaWorkaroundCard(
                                 enabled = recaptchaWorkaroundEnabled,
                                 onEnabledChange = { enabled ->
@@ -2013,14 +2134,22 @@ private fun ClonyHomeRedesigned(
                                     )
                                 }
                             )
-                            }
-                            item {
+                        }
+                        item {
                             DetailActionCard(
                                 title = "Identity, privacy & spoofing",
-                                description = "Device, network and radio identity options",
+                                description = when {
+                                    identitySettingsForNewCopies.simulateSimProfile &&
+                                            identitySettingsForNewCopies.simCarrierName.isNotBlank() &&
+                                            identitySettingsForNewCopies.simOperatorCode.matches(Regex("[0-9]{5,6}")) ->
+                                        "New copies will start with ${simCountryName(identitySettingsForNewCopies.simCountryIso)} · ${identitySettingsForNewCopies.simCarrierName} and a unique synthetic phone number."
+                                    identitySettingsForNewCopies.simulateSimProfile ->
+                                        "New copies will use a country-only SIM setting. Choose a bundled carrier to add a synthetic phone number and ready SIM state."
+                                    else -> "Device, network and radio identity options"
+                                },
                                 value = "Open"
                             ) { cloneFeatureScreen = CloneFeatureScreen.IDENTITY_OPERATIONS }
-                            }
+                        }
                         item { Text(detailApp.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                     CloneFeatureScreen.IDENTITY_OPERATIONS -> IdentityTrackingOperationsScreen(
@@ -2052,6 +2181,9 @@ private fun ClonyHomeRedesigned(
                     CloneFeatureScreen.CONNECTION_OPERATOR_INFO -> ConnectionOperatorInfoScreen(
                         appLabel = detailApp.label,
                         editingCloneName = editingClone?.displayName,
+                        simulationPackage = detailApp.packageName,
+                        simulationUserId = simProfileNumberUserId,
+                        simulationNumberIsPreview = editingClone?.virtualUserId == null,
                         settings = networkIdentitySettings,
                         onSettingsChange = { updatedSettings ->
                             networkIdentitySettings = updatedSettings
@@ -2132,7 +2264,7 @@ private fun ClonyHomeRedesigned(
                                     ) {
                                         Text("＋", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.primary)
                                         Text("No clones yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                        Text("Choose an app to create an installed APK copy with its override settings.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("Open System apps to choose an app and create its first copy.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Button(onClick = { selectedTab = 1 }, enabled = systemApps.isNotEmpty()) { Text("Browse system apps") }
                                     }
                                 }
@@ -2151,17 +2283,21 @@ private fun ClonyHomeRedesigned(
                                                 else -> cloneProxyDisplay.ipv4 ?: "Unavailable"
                                             },
                                             proxyApplied = cloneProxyDisplay?.applied == true,
+                                            proxyCountry = cloneProxyDisplay?.countryName.takeIf {
+                                                cloneProxyDisplay?.applied == true && cloneProxyDisplay.ipv4 != null
+                                            },
                                             isBusy = busyPackageName == app.packageName,
                                             isEnabled = busyPackageName == null,
                                             modifier = Modifier.weight(1f),
                                             onClick = { onOpenClone(app) },
                                             onRestart = { onRestartClone(app) },
-                                            onInstallLauncher = { onInstallLauncher(app) },
                                             onEditClone = {
                                                 systemApps.firstOrNull { it.packageName == app.packageName }
                                                     ?.let { openSystemApp(it, app) }
                                             },
                                             onProxy = { proxySheetApp = app },
+                                            onPermissions = { permissionsApp = app },
+                                            onPin = { onPinClone(app) },
                                             onDelete = { deleteApp = app }
                                         )
                                     }
@@ -2197,7 +2333,12 @@ private fun ClonyHomeRedesigned(
                         }
                     }
                 } else {
-                    NekoBoxTabScreen(Modifier.fillMaxSize())
+                    NekoBoxTabScreen(
+                        clones = clones,
+                        modifier = Modifier.fillMaxSize(),
+                        activityResumed = activityResumed,
+                        refreshRevision = proxyRefreshRevision
+                    )
                 }
             }
         }
@@ -2260,12 +2401,7 @@ private fun ClonyHomeRedesigned(
         CloneBuildPropsDialog(
             detailApp.label, buildProps,
             onDismiss = { showBuildProps = false },
-            onSave = {
-                props ->
-                buildProps = props
-                showBuildProps = false
-                onSaveBuildProps(detailApp, editingClone?.virtualUserId, props)
-            }
+            onSave = { props -> buildProps = props; showBuildProps = false; onSaveBuildPropsTemplate(detailApp, props) }
         )
     }
     deleteApp?.let { app ->
@@ -2274,12 +2410,16 @@ private fun ClonyHomeRedesigned(
             title = { Text("Delete ${app.displayName}?") },
             text = {
                 Text(
-                    "This permanently removes the copy and its app data. Android will ask whether to uninstall its copy APK."
+                    "This permanently removes the copy and its app data. TikViral disables its pinned Home screen shortcut. " +
+                        "If this copy has a separate launcher app icon, Android will ask whether to uninstall it."
                 )
             },
             confirmButton = { TextButton(onClick = { onDeleteClone(app); deleteApp = null }) { Text("Delete Clone", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { deleteApp = null }) { Text("Cancel") } }
         )
+    }
+    permissionsApp?.let { app ->
+        ClonePermissionsDialog(app, onDismiss = { permissionsApp = null })
     }
 }
 
@@ -2664,14 +2804,16 @@ private fun AppGridTile(
     ipv4Label: String,
     publicIpv4: String,
     proxyApplied: Boolean,
+    proxyCountry: String?,
     isBusy: Boolean,
     isEnabled: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onRestart: () -> Unit,
-    onInstallLauncher: () -> Unit,
     onEditClone: () -> Unit,
     onProxy: () -> Unit,
+    onPermissions: () -> Unit,
+    onPin: () -> Unit,
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
@@ -2689,10 +2831,12 @@ private fun AppGridTile(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
                     .padding(start = 8.dp)
                     .size(11.dp)
                     .clip(CircleShape)
@@ -2701,29 +2845,40 @@ private fun AppGridTile(
                         contentDescription = if (proxyApplied) "Proxy applied" else "Proxy not applied"
                     }
             )
-            TextButton(
-                onClick = { actionsExpanded = true },
-                enabled = isEnabled
-            ) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
-            DropdownMenu(
+            Box(modifier = Modifier.weight(1f).padding(start = 7.dp, end = 2.dp)) {
+                if (proxyCountry != null) {
+                    Text(
+                        text = proxyCountry,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ProxyCountryLime,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Box {
+                androidx.compose.material3.IconButton(
+                    onClick = { actionsExpanded = true },
+                    enabled = isEnabled,
+                    modifier = Modifier.semantics { contentDescription = "Clone actions" }
+                ) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
+                DropdownMenu(
                 expanded = actionsExpanded,
                 onDismissRequest = { actionsExpanded = false }
             ) {
+                DropdownMenuItem(
+                    text = { Text("Permissions") },
+                    onClick = {
+                        actionsExpanded = false
+                        onPermissions()
+                    }
+                )
                 if (app.packageName == "com.android.chrome") {
                     DropdownMenuItem(
                         text = { Text("Restart copy") },
                         onClick = {
                             actionsExpanded = false
                             onRestart()
-                        }
-                    )
-                }
-                if (!app.launcherInstalled && app.launcherPackage != null) {
-                    DropdownMenuItem(
-                        text = { Text("Install copy APK") },
-                        onClick = {
-                            actionsExpanded = false
-                            onInstallLauncher()
                         }
                     )
                 }
@@ -2742,12 +2897,20 @@ private fun AppGridTile(
                     }
                 )
                 DropdownMenuItem(
+                    text = { Text("Add icon to home screen") },
+                    onClick = {
+                        actionsExpanded = false
+                        onPin()
+                    }
+                )
+                DropdownMenuItem(
                     text = { Text("Delete Clone", color = MaterialTheme.colorScheme.error) },
                     onClick = {
                         actionsExpanded = false
                         onDelete()
                     }
                 )
+                }
             }
         }
             Box(contentAlignment = Alignment.Center) {
@@ -2805,6 +2968,112 @@ private fun AppGridTile(
         }
         }
     }
+}
+
+@Composable
+private fun ClonePermissionsDialog(app: AppTile, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var permissionRows by remember(app.packageName, app.virtualUserId) {
+        mutableStateOf<List<ClonePermissionStatus>?>(null)
+    }
+    LaunchedEffect(app.packageName, app.virtualUserId) {
+        val userId = app.virtualUserId ?: return@LaunchedEffect
+        permissionRows = withContext(Dispatchers.IO) {
+            runCatching {
+                val info = BlackBoxCore.getBPackageManager().getPackageInfo(
+                    app.packageName,
+                    android.content.pm.PackageManager.GET_PERMISSIONS,
+                    userId
+                )
+                val requested = info?.requestedPermissions.orEmpty()
+                val commonPermissions = listOf(
+                    "android.permission.CAMERA",
+                    "android.permission.READ_EXTERNAL_STORAGE",
+                    "android.permission.READ_MEDIA_IMAGES",
+                    "android.permission.READ_MEDIA_VIDEO",
+                    "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+                    "android.permission.READ_MEDIA_AUDIO",
+                    "android.permission.RECORD_AUDIO",
+                    "android.permission.ACCESS_COARSE_LOCATION",
+                    "android.permission.ACCESS_FINE_LOCATION",
+                    "android.permission.READ_CONTACTS",
+                    "android.permission.READ_PHONE_STATE",
+                    "android.permission.POST_NOTIFICATIONS"
+                )
+                (commonPermissions + requested).distinct().map { permission ->
+                    val index = requested.indexOf(permission)
+                    val status = when {
+                        index < 0 -> "Not requested"
+                        BlackBoxCore.getContext().checkSelfPermission(permission) ==
+                            android.content.pm.PackageManager.PERMISSION_GRANTED -> "Granted"
+                        else -> "Not granted"
+                    }
+                    ClonePermissionStatus(permission, clonePermissionLabel(permission), status)
+                }
+            }.getOrNull().orEmpty()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${app.displayName} permissions") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "Shows this copy’s requested permissions and Clony’s Android grant for each. Some virtualized permissions may be handled separately by Clony.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                when {
+                    permissionRows == null -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    permissionRows!!.isEmpty() -> Text("Permission details are unavailable.")
+                    else -> permissionRows!!.forEach { row ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(row.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            }
+                            Text(
+                                row.status,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (row.status == "Granted") MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = android.net.Uri.fromParts("package", context.packageName, null)
+                })
+            }) { Text("Clony Android permissions") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+private data class ClonePermissionStatus(val permission: String, val label: String, val status: String)
+
+private fun clonePermissionLabel(permission: String): String = when (permission) {
+    "android.permission.CAMERA" -> "Camera"
+    "android.permission.READ_EXTERNAL_STORAGE" -> "Photos and videos (legacy)"
+    "android.permission.READ_MEDIA_IMAGES" -> "Photos"
+    "android.permission.READ_MEDIA_VIDEO" -> "Videos"
+    "android.permission.READ_MEDIA_VISUAL_USER_SELECTED" -> "Selected photos and videos"
+    "android.permission.READ_MEDIA_AUDIO" -> "Music and audio"
+    "android.permission.RECORD_AUDIO" -> "Microphone"
+    "android.permission.ACCESS_COARSE_LOCATION" -> "Approximate location"
+    "android.permission.ACCESS_FINE_LOCATION" -> "Precise location"
+    "android.permission.READ_CONTACTS" -> "Contacts"
+    "android.permission.READ_PHONE_STATE" -> "Phone"
+    "android.permission.POST_NOTIFICATIONS" -> "Notifications"
+    else -> permission.substringAfterLast('.').lowercase(Locale.ROOT)
+        .split('_').joinToString(" ") { part -> part.replaceFirstChar { it.titlecase(Locale.ROOT) } }
 }
 
 @Composable

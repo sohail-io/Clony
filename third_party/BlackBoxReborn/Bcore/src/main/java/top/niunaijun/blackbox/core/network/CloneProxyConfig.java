@@ -2,6 +2,7 @@ package top.niunaijun.blackbox.core.network;
 import java.nio.charset.StandardCharsets;
 public final class CloneProxyConfig {
  public final int type, port;
+ public final long profileId;
  public final boolean socksUdpRelayEnabled;
  public final String host, username, password, resolvedHost;
  public CloneProxyConfig(int type, String host, int port, String username, String password) {
@@ -12,14 +13,21 @@ public final class CloneProxyConfig {
  }
  public CloneProxyConfig(int type, String host, int port, String username, String password,
                          boolean socksUdpRelayEnabled, String resolvedHost) {
-  this.type=type; this.host=host; this.port=port; this.username=username; this.password=password;
+  this(type,host,port,username,password,socksUdpRelayEnabled,resolvedHost,0L);
+ }
+ private CloneProxyConfig(int type, String host, int port, String username, String password,
+                          boolean socksUdpRelayEnabled, String resolvedHost, long profileId) {
+  this.type=type; this.host=host; this.port=port; this.profileId=profileId; this.username=username; this.password=password;
   this.resolvedHost=resolvedHost==null?"":resolvedHost;
   // SOCKS5 always relays UDP/QUIC. Keep accepting the legacy argument so older
   // callers and saved settings remain readable, but do not allow it to disable relay.
   this.socksUdpRelayEnabled=type==1;
  }
  public CloneProxyConfig withResolvedHost(String address) {
-  return new CloneProxyConfig(type,host,port,username,password,socksUdpRelayEnabled,address);
+  return new CloneProxyConfig(type,host,port,username,password,socksUdpRelayEnabled,address,profileId);
+ }
+ public CloneProxyConfig withProfileId(long id) {
+  return new CloneProxyConfig(type,host,port,username,password,socksUdpRelayEnabled,resolvedHost,id);
  }
  public static CloneProxyConfig parse(int type, String value) {
   return parse(type,value,true);

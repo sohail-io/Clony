@@ -89,6 +89,7 @@ import top.niunaijun.blackbox.fake.frameworks.BLocationManager;
 
 import top.niunaijun.blackbox.fake.hook.HookManager;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
+import top.niunaijun.blackbox.fake.service.VirtualDeviceIdentity;
 import top.niunaijun.blackbox.utils.Reflector;
 import top.niunaijun.blackbox.utils.SafeContextWrapper;
 import top.niunaijun.blackbox.utils.GlobalContextWrapper;
@@ -300,8 +301,20 @@ public class BActivityThread extends IBActivityThread.Stub {
                     && !"com.zhiliaoapp.musically".equals(appConfig.packageName)
                     && !"com.ss.android.ugc.trill".equals(appConfig.packageName)
                     && !"com.android.chrome".equals(appConfig.packageName);
+            boolean isInstagramOnAndroid16 = Build.VERSION.SDK_INT >= 36
+                    && "com.instagram.android".equals(appConfig.packageName);
+            // Android 16's Conscrypt uses RAND_need_entropy during Instagram startup.
+            // The process-wide UDP libc hooks destabilize that initialization, so use
+            // SOCKS TCP (Instagram's TCP fallback) while preserving connect/socket proxying.
+            if (isInstagramOnAndroid16) {
+                relayUdp = false;
+            }
+            boolean remoteDnsEnabled = !isInstagramOnAndroid16;
+            boolean deferProxyHookInstall = Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM
+                    && "com.instagram.android".equals(appConfig.packageName);
             if (!NativeCore.configureProxy(nativeProxyType, nativeProxyHost, nativeProxyPort,
-                    nativeProxyUser, nativeProxyPassword, relayUdp)) {
+                    nativeProxyUser, nativeProxyPassword, relayUdp, remoteDnsEnabled,
+                    deferProxyHookInstall)) {
                 android.util.Log.e("ClonyCloneProxy", "event=proxy_configure result=failure"
                         + " package=" + appConfig.packageName + " userId=" + appConfig.userId
                         + " elapsed_ms=" + (SystemClock.elapsedRealtime() - proxyConfigureStarted)
@@ -312,6 +325,7 @@ public class BActivityThread extends IBActivityThread.Stub {
             android.util.Log.i("ClonyCloneProxy", "event=proxy_configure result=success"
                     + " package=" + appConfig.packageName + " userId=" + appConfig.userId
                     + " transport=" + (appConfig.proxyType == 0 ? "direct" : "sing_box_local_socks")
+                    + " hooks_deferred=" + deferProxyHookInstall
                     + " elapsed_ms=" + (SystemClock.elapsedRealtime() - proxyConfigureStarted)
                     + " endpoint_or_credentials_logged=false");
             int locationPattern = BLocationManager.get().getPattern(appConfig.userId, appConfig.packageName);
@@ -549,6 +563,12 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
 
         NativeCore.init(Build.VERSION.SDK_INT);
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM
+                && "com.instagram.android".equals(packageName)) {
+            boolean maskedSme = NativeCore.maskUnsupportedSmeCpuFeatures(true);
+            Slog.i(TAG, "API35 Instagram SME capability guard applied=" + maskedSme
+                    + " package=" + packageName + " process=" + processName);
+        }
         boolean hiddenApiAccessEnabled = NativeCore.disableHiddenApi();
         if (hiddenApiAccessEnabled) {
             Slog.i(TAG, "profile-crop-native-hooks hidden API access enabled package=" + packageName
@@ -569,9 +589,16 @@ public class BActivityThread extends IBActivityThread.Stub {
                 && !NativeCore.setDeviceModel(deviceModel)) {
             Slog.w(TAG, "Could not apply the virtual device model for " + packageName);
         }
-        boolean buildPropsApplied = NativeCore.applyBuildProps(
-                CloneBuildPropsStore.propertyNames(),
-                CloneBuildPropsStore.read(BlackBoxCore.getContext(), packageName, getUserId()));
+        String[] buildPropNames = CloneBuildPropsStore.propertyNames();
+        String[] buildPropValues = CloneBuildPropsStore.read(
+                BlackBoxCore.getContext(), packageName, getUserId());
+        int serialIndex = Arrays.asList(buildPropNames).indexOf("serial");
+        if (serialIndex >= 0 && serialIndex < buildPropValues.length
+                && (buildPropValues[serialIndex] == null || buildPropValues[serialIndex].isEmpty())) {
+            buildPropValues[serialIndex] = VirtualDeviceIdentity.getSerial(
+                    BlackBoxCore.getContext(), packageName, getUserId());
+        }
+        boolean buildPropsApplied = NativeCore.applyBuildProps(buildPropNames, buildPropValues);
         if (!buildPropsApplied) {
             Slog.w(TAG, "Could not apply virtual build properties for " + packageName);
         }
@@ -650,6 +677,10 @@ public class BActivityThread extends IBActivityThread.Stub {
             if (BuildCompat.isU()) {
                 top.niunaijun.blackbox.fake.service.ILocaleManagerProxy.installForContext(application);
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                top.niunaijun.blackbox.fake.service.ISafetyCenterManagerProxy
+                        .installForContext(application);
+            }
             
             mInitialApplication = application;
             // The manual fallback path does not populate LoadedApk.mApplication like
@@ -724,6 +755,16 @@ public class BActivityThread extends IBActivityThread.Stub {
             }
         } catch (Exception e) {
             Slog.w(TAG, "Failed to create application normally: " + e.getMessage());
+        }
+
+        // A declared component factory may initialize app-owned state while creating
+        // the Application. Do not silently bypass it with Class.newInstance(); for
+        // apps such as Facebook, the factory must also create the later Activities.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                && !TextUtils.isEmpty(appInfo.appComponentFactory)) {
+            Slog.e(TAG, "Skipping manual Application fallback because the declared AppComponentFactory "
+                    + "could not create " + appInfo.className + ": " + appInfo.appComponentFactory);
+            return null;
         }
         
         try {
@@ -864,17 +905,27 @@ public class BActivityThread extends IBActivityThread.Stub {
     
     private Application createApplication(android.content.pm.ApplicationInfo appInfo) {
         try {
-            
             ClassLoader classLoader = getClassLoader(appInfo);
-            Class<?> appClass = classLoader.loadClass(appInfo.className);
-            Application application = (Application) appClass.newInstance();
-            
-            
-            ensureApplicationBaseContext(application, appInfo);
-            
+            Context packageContext = createPackageContext(appInfo);
+            if (packageContext == null) {
+                packageContext = createFallbackContext(appInfo.packageName);
+            }
+            if (packageContext == null) {
+                throw new IllegalStateException("No package context for " + appInfo.packageName);
+            }
+
+            String applicationClassName = TextUtils.isEmpty(appInfo.className)
+                    ? Application.class.getName() : appInfo.className;
+            Application application = AppInstrumentation.get().newApplication(
+                    classLoader, applicationClassName, packageContext);
+            if (application == null) {
+                throw new IllegalStateException("Instrumentation returned no Application for "
+                        + appInfo.packageName);
+            }
             return application;
         } catch (Exception e) {
-            Slog.e(TAG, "Error creating application: " + e.getMessage());
+            Slog.e(TAG, "Error creating application through its component factory: "
+                    + appInfo.className, e);
             return null;
         }
     }

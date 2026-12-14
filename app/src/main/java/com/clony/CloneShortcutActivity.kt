@@ -1,6 +1,8 @@
 package com.clony
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -22,12 +24,15 @@ import top.niunaijun.blackbox.BlackBoxCore
 
 private const val SHORTCUT_TRACE_TAG = "ClonyTrace"
 private const val REQUEST_CODE_CAMERA_PERMISSION = 1003
+private const val REQUEST_CODE_SMS_PERMISSION = 1004
 
 class CloneShortcutActivity : ComponentActivity() {
     private var launchStartedAtMs = 0L
     private var removeShortcutTaskOnFinish = false
     private var isPinnedShortcutLaunch = false
     private var cloneRequestsCamera = false
+    private var cloneSmsPermissions = emptyArray<String>()
+    private var googleServicesPreflightDone = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         isPinnedShortcutLaunch = intent.flags and Intent.FLAG_ACTIVITY_MULTIPLE_TASK != 0
@@ -44,6 +49,13 @@ class CloneShortcutActivity : ComponentActivity() {
             return
         }
 
+        cloneLaunchBlockMessage(packageName)?.let { message ->
+            traceShortcut("blocked_unsupported_clone", packageName, userId)
+            toast(message)
+            finishShortcutActivity()
+            return
+        }
+
         lifecycleScope.launch {
             try {
                 val isValidClone = withContext(Dispatchers.IO) {
@@ -56,12 +68,68 @@ class CloneShortcutActivity : ComponentActivity() {
                     return@launch
                 }
 
+                // TikTok asks Google Play services to read the verification SMS. Make
+                // sure that virtual GMS is installed before collecting its declared
+                // permissions, then request the host permissions with this visible
+                // activity instead of leaving GMS to show its Settings-only warning.
+                val tikTokSmsFlow = packageName == "com.zhiliaoapp.musically" ||
+                    packageName == "com.ss.android.ugc.trill"
+                if (tikTokSmsFlow) {
+                    val googleServices = withContext(Dispatchers.IO) {
+                        runCatching { BlackBoxCore.get().installGoogleSignInServices(userId) }
+                            .getOrNull()
+                    }
+                    googleServicesPreflightDone = googleServices?.success == true
+                    if (googleServices != null) {
+                        traceShortcut(
+                            "google_services_permission_preflight success=${googleServices.success} " +
+                                "message=${googleServices.msg}",
+                            packageName,
+                            userId
+                        )
+                        if (!googleServices.success) {
+                            Log.w(
+                                SHORTCUT_TRACE_TAG,
+                                "Google services permission preflight unavailable package=$packageName " +
+                                    "userId=$userId reason=${googleServices.msg}"
+                            )
+                        }
+                    } else {
+                        Log.w(
+                            SHORTCUT_TRACE_TAG,
+                            "Google services permission preflight failed package=$packageName userId=$userId"
+                        )
+                    }
+                }
+
                 val requestedPermissions = withContext(Dispatchers.IO) {
-                    BlackBoxCore.getBPackageManager()
+                    val packageManager = BlackBoxCore.getBPackageManager()
+                    val clonePermissions: List<String> = packageManager
                         .getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId)
-                        ?.requestedPermissions.orEmpty()
+                        ?.requestedPermissions?.toList().orEmpty()
+                    val googleSmsPermissions: List<String> = if (tikTokSmsFlow) {
+                        packageManager
+                            .getPackageInfo(
+                                "com.google.android.gms",
+                                PackageManager.GET_PERMISSIONS,
+                                userId
+                            )
+                            ?.requestedPermissions?.toList().orEmpty()
+                            .filter { permission ->
+                                permission == Manifest.permission.READ_SMS ||
+                                    permission == Manifest.permission.RECEIVE_SMS
+                            }
+                    } else {
+                        emptyList()
+                    }
+                    clonePermissions + googleSmsPermissions
                 }
                 cloneRequestsCamera = requestedPermissions.contains(Manifest.permission.CAMERA)
+                cloneSmsPermissions = requestedPermissions.filter { permission ->
+                    permission == Manifest.permission.READ_SMS ||
+                        permission == Manifest.permission.RECEIVE_SMS ||
+                        permission == Manifest.permission.SEND_SMS
+                }.toTypedArray()
                 val requestsMedia = requestedPermissions.any { permission ->
                     permission == Manifest.permission.READ_EXTERNAL_STORAGE ||
                         permission == Manifest.permission.READ_MEDIA_IMAGES ||
@@ -75,7 +143,7 @@ class CloneShortcutActivity : ComponentActivity() {
                     return@launch
                 }
 
-                requestCameraPermissionOrLaunch(packageName, userId)
+                requestSmsPermissionOrCamera(packageName, userId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -112,6 +180,22 @@ class CloneShortcutActivity : ComponentActivity() {
             return
         }
 
+        if (requestCode == REQUEST_CODE_SMS_PERMISSION) {
+            val denied = cloneSmsPermissions.any { permission ->
+                ContextCompat.checkSelfPermission(this, permission) != PackageManager.PERMISSION_GRANTED
+            }
+            traceShortcut("sms_permission_result granted=" + !denied, packageName, userId)
+            if (denied) {
+                toast("SMS access is off; SMS features may not work in this copy.")
+            }
+            if (!packageName.isNullOrBlank() && userId >= 1) {
+                requestCameraPermissionOrLaunch(packageName, userId)
+            } else {
+                finishShortcutActivity()
+            }
+            return
+        }
+
         if (requestCode != BlackBoxCore.getStoragePermissionRequestCode()) return
         val granted = BlackBoxCore.get().hasStoragePermission()
         traceShortcut("storage_permission_result granted=" + granted, packageName, userId)
@@ -119,10 +203,26 @@ class CloneShortcutActivity : ComponentActivity() {
             toast("Media access is off; uploads may not show your photos or videos.")
         }
         if (!packageName.isNullOrBlank() && userId >= 1) {
-            requestCameraPermissionOrLaunch(packageName, userId)
+            requestSmsPermissionOrCamera(packageName, userId)
         } else {
             finishShortcutActivity()
         }
+    }
+
+    private fun requestSmsPermissionOrCamera(packageName: String, userId: Int) {
+        val missingSmsPermissions = cloneSmsPermissions.filter { permission ->
+            ContextCompat.checkSelfPermission(this, permission) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missingSmsPermissions.isNotEmpty()) {
+            traceShortcut("sms_permission_request", packageName, userId)
+            ActivityCompat.requestPermissions(
+                this,
+                missingSmsPermissions.toTypedArray(),
+                REQUEST_CODE_SMS_PERMISSION
+            )
+            return
+        }
+        requestCameraPermissionOrLaunch(packageName, userId)
     }
 
     private fun requestCameraPermissionOrLaunch(packageName: String, userId: Int) {
@@ -135,6 +235,7 @@ class CloneShortcutActivity : ComponentActivity() {
                 arrayOf(Manifest.permission.CAMERA),
                 REQUEST_CODE_CAMERA_PERMISSION
             )
+
             return
         }
         startCloneLaunch(packageName, userId)
@@ -143,6 +244,22 @@ class CloneShortcutActivity : ComponentActivity() {
     private fun startCloneLaunch(packageName: String, userId: Int) {
         lifecycleScope.launch {
             try {
+                withContext(Dispatchers.IO) {
+                    val disabledLocation = CloneSpoofLocationSettings()
+                    if (!CloneSpoofLocationStore.write(
+                            this@CloneShortcutActivity, packageName, userId, disabledLocation
+                        )
+                    ) {
+                        error("Couldn't reset this copy's virtual location override.")
+                    }
+                    CloneSpoofLocationStore.disableVirtualOverride(packageName, userId)
+                }
+                traceShortcut(
+                    "location_mock_ready mode=device_provider coordinates_logged=false",
+                    packageName,
+                    userId
+                )
+
                 // Existing clones should resume immediately. Starting the app's
                 // launch activity first would briefly flash its splash before
                 // the existing task comes forward.
@@ -161,20 +278,22 @@ class CloneShortcutActivity : ComponentActivity() {
                     return@launch
                 }
 
-                val googleServices = withContext(Dispatchers.IO) {
-                    BlackBoxCore.get().installGoogleSignInServices(userId)
-                }
-                traceShortcut(
-                    "google_services_preflight success=${googleServices.success} message=${googleServices.msg}",
-                    packageName,
-                    userId
-                )
-                if (!googleServices.success) {
-                    Log.w(
-                        SHORTCUT_TRACE_TAG,
-                        "Google sign-in runtime unavailable for clone; continuing app launch package=" +
-                            packageName + " userId=" + userId + " reason=" + googleServices.msg
+                if (!googleServicesPreflightDone) {
+                    val googleServices = withContext(Dispatchers.IO) {
+                        BlackBoxCore.get().installGoogleSignInServices(userId)
+                    }
+                    traceShortcut(
+                        "google_services_preflight success=${googleServices.success} message=${googleServices.msg}",
+                        packageName,
+                        userId
                     )
+                    if (!googleServices.success) {
+                        Log.w(
+                            SHORTCUT_TRACE_TAG,
+                            "Google sign-in runtime unavailable for clone; continuing app launch package=" +
+                                packageName + " userId=" + userId + " reason=" + googleServices.msg
+                        )
+                    }
                 }
 
                 // Keep this bridge visually quiet so the clone's own launcher
@@ -281,6 +400,77 @@ class CloneShortcutActivity : ComponentActivity() {
     }
 }
 
+internal object CloneShortcutMigration {
+    fun migratePinnedShortcuts(context: Context) {
+        val pinnedShortcuts = runCatching {
+            ShortcutManagerCompat.getShortcuts(context, ShortcutManagerCompat.FLAG_MATCH_PINNED)
+        }.getOrDefault(emptyList())
+
+        val updates = pinnedShortcuts.mapNotNull { shortcut ->
+            // A deleted clone's pinned shortcut remains in Android's pinned list, but is
+            // disabled so the launcher can show the user that it was removed. Do not
+            // migrate it: the copy-number assignment was intentionally deleted along with
+            // the clone, and assigning one here would resurrect the old clone's identity.
+            if (!shortcut.isEnabled) {
+                return@mapNotNull null
+            }
+            val oldIntent = shortcut.intent ?: return@mapNotNull null
+            if (oldIntent.action != ACTION_OPEN_CLONE) {
+                return@mapNotNull null
+            }
+            val packageName = oldIntent.getStringExtra(EXTRA_CLONE_PACKAGE)
+                ?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val userId = oldIntent.getIntExtra(EXTRA_CLONE_USER_ID, -1)
+            if (userId < 1) return@mapNotNull null
+            val cloneStillInstalled = runCatching {
+                BlackBoxCore.get().isInstalled(packageName, userId)
+            }.getOrDefault(false)
+            if (!cloneStillInstalled) return@mapNotNull null
+
+            val newIntent = Intent(context, CloneShortcutActivity::class.java).apply {
+                action = ACTION_OPEN_CLONE
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+                putExtra(EXTRA_CLONE_PACKAGE, packageName)
+                putExtra(EXTRA_CLONE_USER_ID, userId)
+            }
+            val sourceLabel = runCatching {
+                val sourceInfo = context.packageManager.getApplicationInfo(packageName, 0)
+                context.packageManager.getApplicationLabel(sourceInfo).toString()
+            }.getOrNull()?.takeIf(String::isNotBlank)
+            val copyNumber = CloneCopyNameStore.assign(
+                context,
+                packageName,
+                userId,
+                ClonePackageNameStore.read(context, packageName, userId)
+            )
+            val previousLabel = shortcut.longLabel?.toString()?.takeIf(String::isNotBlank)
+                ?: shortcut.shortLabel?.toString()?.takeIf(String::isNotBlank)
+                ?: packageName
+            // When the source app label can't be read, the shortcut label is the only
+            // available name. It may already contain one or more copy-number suffixes
+            // (for example, "TikTok 1 2"), so strip them before adding the current number.
+            val fallbackLabel = previousLabel
+                .replace(Regex("(?:\\s+\\d+)+$"), "")
+                .takeIf(String::isNotBlank)
+                ?: previousLabel
+            val shortcutLabel = sourceLabel ?: fallbackLabel
+            val copyShortcutLabel = "$shortcutLabel $copyNumber"
+            val builder = ShortcutInfoCompat.Builder(context, shortcut.id)
+                .setShortLabel(copyShortcutLabel.take(25))
+                .setLongLabel(copyShortcutLabel)
+                .setActivity(ComponentName(context, CloneShortcutActivity::class.java))
+                .setIntent(newIntent)
+            shortcut.icon?.let(builder::setIcon)
+            builder.build()
+        }
+
+        if (updates.isNotEmpty()) {
+            runCatching { ShortcutManagerCompat.updateShortcuts(context, updates) }
+        }
+    }
+}
+
 /** Remove launchable dynamic entries and revoke pinned entries for a deleted clone. */
 internal object CloneShortcutCleanup {
     private const val TAG = SHORTCUT_TRACE_TAG
@@ -362,4 +552,21 @@ internal object CloneShortcutCleanup {
         "${shortcut.id}(label=${shortcut.shortLabel},action=${shortcut.intent?.action}," +
             "package=${shortcut.intent?.getStringExtra(EXTRA_CLONE_PACKAGE)}," +
             "userId=${shortcut.intent?.getIntExtra(EXTRA_CLONE_USER_ID, -1)})"
+}
+
+class CloneShortcutMigrationReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            CloneShortcutMigration.migratePinnedShortcuts(context)
+        }
+    }
+}
+
+class ShortcutPinResultReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION_SHORTCUT_PINNED) return
+        val label = intent.getStringExtra(EXTRA_SHORTCUT_LABEL) ?: "Clone shortcut"
+        Log.i(SHORTCUT_TRACE_TAG, "shortcut_pin stage=callback label=$label resultCode=$resultCode")
+        Toast.makeText(context, "$label added to the home screen.", Toast.LENGTH_LONG).show()
+    }
 }

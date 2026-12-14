@@ -2,6 +2,8 @@ plugins {
     alias(libs.plugins.android.library)
 }
 
+val hostApplicationId = rootProject.extra["hostApplicationId"] as String
+
 android {
     namespace = "io.nekohasekai.sagernet"
     compileSdk = 37
@@ -9,7 +11,7 @@ android {
     defaultConfig {
         minSdk = 24
         consumerProguardFiles("proguard-rules.pro")
-        buildConfigField("String", "APPLICATION_ID", "\"com.clony\"")
+        buildConfigField("String", "APPLICATION_ID", "\"$hostApplicationId\"")
         buildConfigField("String", "VERSION_NAME", "\"1.4.2\"")
         buildConfigField("int", "VERSION_CODE", "46")
         buildConfigField("String", "PRE_VERSION_NAME", "\"\"")

@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 
@@ -84,6 +85,7 @@ public class ActivityManagerCommonProxy {
             Intent intent = getIntent(args);
             Slog.d(TAG, "Hook in : " + intent);
             assert intent != null;
+            setVirtualIntentExtrasClassLoader(intent);
 
             if (BActivityThread.getAppPackageName() != null) {
                 Intent routedIntent = VirtualAccountActivityRouter.route(
@@ -178,7 +180,7 @@ public class ActivityManagerCommonProxy {
             }
 
 
-            intent.setExtrasClassLoader(who.getClass().getClassLoader());
+            setVirtualIntentExtrasClassLoader(intent);
             intent.setComponent(new ComponentName(resolveInfo.activityInfo.packageName, resolveInfo.activityInfo.name));
             BlackBoxCore.getBActivityManager().startActivityAms(BActivityThread.getUserId(),
                     StartActivityCompat.getIntent(args),
@@ -225,7 +227,7 @@ public class ActivityManagerCommonProxy {
             }
 
             for (Intent intent : intents) {
-                intent.setExtrasClassLoader(who.getClass().getClassLoader());
+                setVirtualIntentExtrasClassLoader(intent);
             }
             return BlackBoxCore.getBActivityManager().startActivities(BActivityThread.getUserId(),
                     intents, resolvedTypes, resultTo, options);
@@ -237,6 +239,23 @@ public class ActivityManagerCommonProxy {
             }
             return 2;
         }
+    }
+
+    /**
+     * ActivityManager's Binder interface belongs to the host process, but virtual
+     * activities may carry Parcelable extras defined only in the cloned APK. Keep
+     * those extras bound to the virtual app loader before any hook reads them.
+     */
+    private static void setVirtualIntentExtrasClassLoader(Intent intent) {
+        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.VANILLA_ICE_CREAM || intent == null) return;
+        ClassLoader classLoader = BActivityThread.getApplicationClassLoader();
+        if (classLoader == null) {
+            classLoader = ActivityManagerCommonProxy.class.getClassLoader();
+        }
+        intent.setExtrasClassLoader(classLoader);
+        Slog.i(TAG, "API35 activity Intent extras loader=" + classLoader
+                + " intentId=" + System.identityHashCode(intent)
+                + " component=" + intent.getComponent());
     }
 
     @ProxyMethod("startIntentSenderForResult")

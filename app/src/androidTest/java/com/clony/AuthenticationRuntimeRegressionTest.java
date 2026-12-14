@@ -105,6 +105,46 @@ public class AuthenticationRuntimeRegressionTest {
         assertEquals(0, privilegedCallback.calls.get());
     }
 
+    @Test public void instagramPasskeyLookupFallsBackToPasswordLogin() throws Throwable {
+        FakeCredentialCallback instagramCallback = new FakeCredentialCallback();
+        assertTrue(top.niunaijun.blackbox.fake.service.ICredentialManagerProxy
+                .ExecuteGetCredential.completeInstagramPasskeyFallback(
+                        "com.instagram.android", instagramCallback));
+        assertEquals(1, instagramCallback.calls.get());
+        assertEquals("android.credentials.GetCredentialException.TYPE_NO_CREDENTIAL",
+                instagramCallback.type);
+
+        FakeCredentialCallback otherCallback = new FakeCredentialCallback();
+        assertFalse(top.niunaijun.blackbox.fake.service.ICredentialManagerProxy
+                .ExecuteGetCredential.completeInstagramPasskeyFallback(
+                        "com.zhiliaoapp.musically", otherCallback));
+        assertEquals(0, otherCallback.calls.get());
+    }
+
+    @Test public void instagramContentCaptureOptOutIsAppliedOnlyToInstagramContexts() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT
+                >= android.os.Build.VERSION_CODES.Q);
+        android.content.Context context = androidx.test.platform.app.InstrumentationRegistry
+                .getInstrumentation().getTargetContext();
+        android.view.contentcapture.ContentCaptureManager manager = context.getSystemService(
+                android.view.contentcapture.ContentCaptureManager.class);
+        boolean wasEnabled = manager != null && manager.isContentCaptureEnabled();
+        android.view.View decor = new android.view.View(context);
+        try {
+            assertFalse(top.niunaijun.blackbox.fake.delegate.AppInstrumentation
+                    .disableInstagramContentCapture(context, decor));
+            assertTrue(top.niunaijun.blackbox.fake.delegate.AppInstrumentation
+                    .disableInstagramContentCapture(new android.content.ContextWrapper(context) {
+                        @Override public String getPackageName() { return "com.instagram.android"; }
+                    }, decor));
+            assertEquals(android.view.View.IMPORTANT_FOR_CONTENT_CAPTURE_NO,
+                    decor.getImportantForContentCapture());
+            if (manager != null) assertFalse(manager.isContentCaptureEnabled());
+        } finally {
+            if (manager != null) manager.setContentCaptureEnabled(wasEnabled);
+        }
+    }
+
     @Test public void staleFacebookActivityMetadataCanBeBoundToVirtualApplication() {
         String packageName = "com.facebook.katana";
         ComponentName component = new ComponentName(packageName,
