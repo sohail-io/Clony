@@ -7,8 +7,8 @@ import android.content.res.Configuration;
 import android.os.Handler;
 import android.os.IBinder;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
@@ -27,7 +27,7 @@ public class AppServiceDispatcher {
 
     private static final AppServiceDispatcher sServiceDispatcher = new AppServiceDispatcher();
 
-    private Map<Intent.FilterComparison, ServiceRecord> mService = new HashMap<>();
+    private final Map<Intent.FilterComparison, ServiceRecord> mService = new ConcurrentHashMap<>();
 
     public static AppServiceDispatcher get() {
         return sServiceDispatcher;
@@ -82,7 +82,11 @@ public class AppServiceDispatcher {
             return START_NOT_STICKY;
         stubRecord.mServiceIntent.setExtrasClassLoader(service.getClassLoader());
         ServiceRecord record = findRecord(stubRecord.mServiceIntent);
-        record.setStartId(stubRecord.mStartId);
+        synchronized (record) {
+            record.setStartId(stubRecord.mStartId);
+            record.setProxyIntent(proxyIntent, stubRecord.mUserId);
+        }
+        logInstagramServiceEvent("start", stubRecord.mServiceIntent, stubRecord.mStartId);
         try {
             int i = service.onStartCommand(stubRecord.mServiceIntent, flags, stubRecord.mStartId);
             BlackBoxCore.getBActivityManager().onStartCommand(proxyIntent, stubRecord.mUserId);
@@ -170,9 +174,7 @@ public class AppServiceDispatcher {
             if (destroy || record.decreaseConnectionCount(intent)) {
                 boolean b = service.onUnbind(intent);
                 if (destroy) {
-                    service.onDestroy();
-                    BlackBoxCore.getBActivityManager().onServiceDestroy(proxyIntent, BlackBoxCore.getUserId());
-                    mService.remove(new Intent.FilterComparison(intent));
+                    destroyService(intent, record, proxyIntent, BlackBoxCore.getUserId());
                 }
                 record.setRebind(true);
 
@@ -201,9 +203,25 @@ public class AppServiceDispatcher {
             boolean destroy = record.getStartId() > 0;
             try {
                 if (destroy) {
-                    mHandler.post(() -> record.getService().onDestroy());
-                    BlackBoxCore.getBActivityManager().onServiceDestroy(intent, BlackBoxCore.getUserId());
-                    mService.remove(new Intent.FilterComparison(intent));
+                    final int stoppedStartId = record.getStartId();
+                    synchronized (record) {
+                        record.setStartId(0);
+                    }
+                    logInstagramServiceEvent("stop-scheduled", intent, stoppedStartId);
+                    mHandler.post(() -> {
+                        // A new start may arrive before this queued destroy runs.
+                        // In that case keep this same service instance alive; a
+                        // stale onDestroy followed by WorkManager's onStartCommand
+                        // leaves LifecycleService in DESTROYED state and crashes
+                        // Instagram after a media upload completes.
+                        if (record.getStartId() != 0) {
+                            logInstagramServiceEvent("stop-cancelled-after-restart", intent,
+                                    record.getStartId());
+                            return;
+                        }
+                        Intent latestProxyIntent = record.getProxyIntent();
+                        destroyService(intent, record, latestProxyIntent, record.getUserId());
+                    });
                 }
             } catch (Throwable e) {
                 e.printStackTrace();
@@ -213,6 +231,37 @@ public class AppServiceDispatcher {
 
     private ServiceRecord findRecord(Intent intent) {
         return mService.get(new Intent.FilterComparison(intent));
+    }
+
+    private boolean destroyService(Intent serviceIntent, ServiceRecord expectedRecord,
+                                   Intent serverIntent, int userId) {
+        Intent.FilterComparison key = new Intent.FilterComparison(serviceIntent);
+        synchronized (expectedRecord) {
+            // The service is only eligible for destruction after the latest start
+            // was stopped. Serialize this check with onStartCommand's start-ID write.
+            if (expectedRecord.getStartId() != 0 || !mService.remove(key, expectedRecord)) {
+                return false;
+            }
+        }
+        logInstagramServiceEvent("destroy", serviceIntent, expectedRecord.getStartId());
+        try {
+            expectedRecord.getService().onDestroy();
+        } catch (Throwable error) {
+            Slog.w(TAG, "Virtual service onDestroy failed: " + serviceIntent, error);
+        } finally {
+            if (serverIntent != null) {
+                BlackBoxCore.getBActivityManager().onServiceDestroy(serverIntent, userId);
+            }
+        }
+        return true;
+    }
+
+    private static void logInstagramServiceEvent(String event, Intent intent, int startId) {
+        if ("com.instagram.android".equals(BActivityThread.getAppPackageName())) {
+            Slog.i(TAG, "Instagram service event=" + event + " component="
+                    + (intent == null ? "unknown" : intent.getComponent())
+                    + " startId=" + startId);
+        }
     }
 
     private Service getOrCreateService(ProxyServiceRecord proxyServiceRecord) {

@@ -14,7 +14,9 @@ public class ServiceRecord {
     private Service mService;
     private Map<Intent.FilterComparison, BoundInfo> mBounds = new HashMap<>();
     private boolean rebind;
-    private int mStartId;
+    private volatile int mStartId;
+    private volatile Intent mProxyIntent;
+    private volatile int mUserId;
 
     public class BoundInfo {
         private IBinder mIBinder;
@@ -43,6 +45,19 @@ public class ServiceRecord {
 
     public void setStartId(int startId) {
         mStartId = startId;
+    }
+
+    public Intent getProxyIntent() {
+        return mProxyIntent;
+    }
+
+    public void setProxyIntent(Intent proxyIntent, int userId) {
+        mProxyIntent = proxyIntent;
+        mUserId = userId;
+    }
+
+    public int getUserId() {
+        return mUserId;
     }
 
     public Service getService() {
