@@ -6,10 +6,10 @@ import android.os.IInterface;
 import android.util.ArrayMap;
 
 import java.lang.reflect.Proxy;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.Map;
 
 import black.android.app.BRActivityThread;
+import black.android.app.BRActivityThreadProviderClientRecordJB;
 import black.android.app.BRActivityThreadProviderClientRecordP;
 import black.android.app.BRIActivityManagerContentProviderHolder;
 import black.android.content.BRContentProviderHolderOreo;
@@ -20,6 +20,7 @@ import black.android.providers.BRSettingsNameValueCacheOreo;
 import black.android.providers.BRSettingsSecure;
 import black.android.providers.BRSettingsSystem;
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.fake.service.context.providers.BContentProvider;
 import top.niunaijun.blackbox.fake.service.context.providers.ContentProviderStub;
 import top.niunaijun.blackbox.fake.service.context.providers.SystemProviderStub;
@@ -28,7 +29,6 @@ import top.niunaijun.blackbox.utils.compat.BuildCompat;
 
 public class ContentProviderDelegate {
     public static final String TAG = "ContentProviderDelegate";
-    private static Set<String> sInjected = new HashSet<>();
 
     public static void update(Object holder, String auth) {
         IInterface iInterface;
@@ -64,22 +64,47 @@ public class ContentProviderDelegate {
         BlackBoxCore.getContext().getContentResolver().call(Uri.parse("content://settings"), "", null, null);
         Object activityThread = BlackBoxCore.mainThread();
         ArrayMap<Object, Object> map = (ArrayMap<Object, Object>) BRActivityThread.get(activityThread).mProviderMap();
-
-        for (Object value : map.values()) {
+        for (Map.Entry<Object, Object> entry : ((Map<Object, Object>) map).entrySet()) {
+            Object value = entry.getValue();
             String[] mNames = BRActivityThreadProviderClientRecordP.get(value).mNames();
-            if (mNames == null || mNames.length <= 0) {
-                continue;
-            }
-            String providerName = mNames[0];
-            if (!sInjected.contains(providerName)) {
-                sInjected.add(providerName);
-                final IInterface iInterface = BRActivityThreadProviderClientRecordP.get(value).mProvider();
+            String providerName = mNames != null && mNames.length > 0
+                    ? mNames[0] : getAuthorityFromProviderRecord(value);
+            if (providerName == null || providerName.isEmpty()) continue;
+            final IInterface iInterface = BRActivityThreadProviderClientRecordP.get(value).mProvider();
+            if (iInterface != null && !(iInterface instanceof Proxy)) {
                 BContentProvider stub = "settings".equals(providerName)
                         ? new SystemProviderStub() : new ContentProviderStub();
-                BRActivityThreadProviderClientRecordP.get(value)._set_mProvider(stub.wrapper(iInterface, BlackBoxCore.getHostPkg()));
-                BRActivityThreadProviderClientRecordP.get(value)._set_mNames(new String[]{providerName});
+                String callerPackage = "settings".equals(providerName)
+                        ? BlackBoxCore.getHostPkg() : getVirtualProviderCallerPackage();
+                BRActivityThreadProviderClientRecordP.get(value)._set_mProvider(stub.wrapper(iInterface, callerPackage));
+                if (mNames != null && mNames.length > 0) {
+                    BRActivityThreadProviderClientRecordP.get(value)._set_mNames(new String[]{providerName});
+                }
+                if ("com.facebook.katana".equals(BActivityThread.getAppPackageName())
+                        && providerName.toLowerCase().contains("dedup")) {
+                    top.niunaijun.blackbox.utils.Slog.i(TAG, "Facebook provider wrapper installed authority="
+                            + providerName + " callerPackage=" + callerPackage);
+                }
             }
         }
+    }
+
+    private static String getAuthorityFromProviderRecord(Object record) {
+        try {
+            Object holder = BRActivityThreadProviderClientRecordJB.get(record).mHolder();
+            if (holder != null) {
+                android.content.pm.ProviderInfo info = BRContentProviderHolderOreo.get(holder).info();
+                return info == null ? null : info.authority;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String getVirtualProviderCallerPackage() {
+        String virtualPackage = BActivityThread.getAppPackageName();
+        return "com.facebook.katana".equals(virtualPackage)
+                ? virtualPackage : BlackBoxCore.getHostPkg();
     }
 
     public static void clearSettingProvider() {

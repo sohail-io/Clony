@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <pthread.h>
 #include <sys/auxv.h>
+#include <asm/hwcap.h>
 #include "./xdl.h"
 #include <android/log.h>
 #include <dlfcn.h>
@@ -34,6 +35,7 @@ static std::unordered_map<std::string, std::string> sim_operator_identity_proper
 static std::atomic<bool> gl_get_string_hook_installed(false);
 static const unsigned char* (*orig_gl_get_string)(unsigned int name) = nullptr;
 static std::atomic<bool> mask_unsupported_sme_features(false);
+static std::atomic<bool> mask_unsupported_sve_features(false);
 static std::atomic<bool> getauxval_hook_installed(false);
 static unsigned long (*orig_getauxval)(unsigned long type) = nullptr;
 static std::mutex getauxval_hook_mutex;
@@ -41,9 +43,14 @@ static std::mutex getauxval_hook_mutex;
 // Linux arm64 HWCAP2 bits for SME and its extensions. Android emulator images
 // can advertise these bits even when the virtual CPU traps SME instructions.
 #if defined(__aarch64__)
+static constexpr unsigned long kHwcapSveMask = 1UL << 22;
+static constexpr unsigned long kHwcap2SveMask = (0x3fUL << 1) | (0xfUL << 9)
+        | (1UL << 33) | (1UL << 36) | (1UL << 45);
 static constexpr unsigned long kHwcap2SmeMask =
         (0xffUL << 23) | (0x3fUL << 37) | (0x3fUL << 57);
 #else
+static constexpr unsigned long kHwcapSveMask = 0;
+static constexpr unsigned long kHwcap2SveMask = 0;
 // SME is an AArch64-only feature and the 32-bit build cannot represent HWCAP2's
 // upper feature bits in unsigned long.
 static constexpr unsigned long kHwcap2SmeMask = 0;
@@ -52,8 +59,20 @@ static constexpr unsigned long kHwcap2SmeMask = 0;
 static unsigned long my_getauxval(unsigned long type) {
     if (orig_getauxval == nullptr) return 0;
     unsigned long value = orig_getauxval(type);
-    if (type == AT_HWCAP2 && mask_unsupported_sme_features.load()) {
-        unsigned long filtered = value & ~kHwcap2SmeMask;
+    if (type == AT_HWCAP && mask_unsupported_sve_features.load()) {
+        unsigned long filtered = value & ~kHwcapSveMask;
+        if (filtered != value) {
+            LOGD("API35 CPU capability guard: getauxval(AT_HWCAP) raw=0x%lx filtered=0x%lx",
+                 value, filtered);
+        }
+        return filtered;
+    }
+    if (type == AT_HWCAP2
+            && (mask_unsupported_sme_features.load() || mask_unsupported_sve_features.load())) {
+        unsigned long mask = 0;
+        if (mask_unsupported_sme_features.load()) mask |= kHwcap2SmeMask;
+        if (mask_unsupported_sve_features.load()) mask |= kHwcap2SveMask;
+        unsigned long filtered = value & ~mask;
         if (filtered != value) {
             LOGD("API35 CPU capability guard: getauxval(AT_HWCAP2) raw=0x%lx filtered=0x%lx",
                  value, filtered);
@@ -367,6 +386,27 @@ Java_top_niunaijun_blackbox_core_NativeCore_maskUnsupportedSmeCpuFeatures(
     mask_unsupported_sme_features.store(true);
     LOGD("API35 CPU capability guard enabled raw_HWCAP2=0x%lx filtered_HWCAP2=0x%lx sme_bits=0x%lx",
          raw, filtered, raw & kHwcap2SmeMask);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_top_niunaijun_blackbox_core_NativeCore_maskUnsupportedSveCpuFeatures(
+        JNIEnv *, jclass, jboolean enabled) {
+    bool shouldMask = enabled == JNI_TRUE;
+    if (!shouldMask) {
+        mask_unsupported_sve_features.store(false);
+        return JNI_TRUE;
+    }
+    if (!install_getauxval_hook()) return JNI_FALSE;
+
+    unsigned long rawHwcap = orig_getauxval(AT_HWCAP);
+    unsigned long rawHwcap2 = orig_getauxval(AT_HWCAP2);
+    mask_unsupported_sve_features.store(true);
+    LOGD("API35 CPU capability guard: SVE mask enabled raw_HWCAP=0x%lx filtered_HWCAP=0x%lx"
+         " raw_HWCAP2=0x%lx filtered_HWCAP2=0x%lx sve_bits=0x%lx sve2_bits=0x%lx",
+         rawHwcap, rawHwcap & ~kHwcapSveMask, rawHwcap2,
+         rawHwcap2 & ~kHwcap2SveMask, rawHwcap & kHwcapSveMask,
+         rawHwcap2 & kHwcap2SveMask);
     return JNI_TRUE;
 }
 

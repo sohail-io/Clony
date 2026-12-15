@@ -1,6 +1,7 @@
 package black.android.app;
 
 import android.app.Application;
+import android.app.AppComponentFactory;
 import android.app.IServiceConnection;
 import android.app.Instrumentation;
 import android.content.BroadcastReceiver;
@@ -23,6 +24,12 @@ import top.niunaijun.blackreflection.annotation.BMethod;
 public interface LoadedApk {
     @BField
     Application mApplication();
+
+    @BField
+    AppComponentFactory mAppComponentFactory();
+
+    @top.niunaijun.blackreflection.annotation.BFieldSetNotProcess
+    void _set_mAppComponentFactory(AppComponentFactory factory);
 
     @BField
     ApplicationInfo mApplicationInfo();

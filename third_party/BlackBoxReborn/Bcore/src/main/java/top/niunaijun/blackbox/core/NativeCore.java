@@ -29,6 +29,9 @@ public class NativeCore {
     /** Masks SME HWCAP2 bits for an app running on API 35 emulators that over-report them. */
     public static native boolean maskUnsupportedSmeCpuFeatures(boolean enabled);
 
+    /** Masks SVE HWCAP bits for a cloned app on API 35 when the virtual CPU traps SVE instructions. */
+    public static native boolean maskUnsupportedSveCpuFeatures(boolean enabled);
+
     public static native void enableIO();
 
 

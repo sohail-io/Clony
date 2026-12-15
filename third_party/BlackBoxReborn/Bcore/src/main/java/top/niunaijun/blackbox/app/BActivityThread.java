@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.app;
 
 import android.app.Activity;
+import android.app.AppComponentFactory;
 import android.app.Application;
 import android.app.Instrumentation;
 import android.app.Service;
@@ -310,7 +311,8 @@ public class BActivityThread extends IBActivityThread.Stub {
             }
             boolean remoteDnsEnabled = !isInstagramOnAndroid16;
             boolean deferProxyHookInstall = Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM
-                    && "com.instagram.android".equals(appConfig.packageName);
+                    && ("com.instagram.android".equals(appConfig.packageName)
+                    || "com.facebook.katana".equals(appConfig.packageName));
             if (!NativeCore.configureProxy(nativeProxyType, nativeProxyHost, nativeProxyPort,
                     nativeProxyUser, nativeProxyPassword, relayUdp, remoteDnsEnabled,
                     deferProxyHookInstall)) {
@@ -568,6 +570,14 @@ public class BActivityThread extends IBActivityThread.Stub {
             Slog.i(TAG, "API35 Instagram SME capability guard applied=" + maskedSme
                     + " package=" + packageName + " process=" + processName);
         }
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM
+                && "com.facebook.katana".equals(packageName)) {
+            boolean maskedSve = NativeCore.maskUnsupportedSveCpuFeatures(true);
+            boolean maskedSme = NativeCore.maskUnsupportedSmeCpuFeatures(true);
+            Slog.i(TAG, "API35 Facebook SVE/SME capability guard applied="
+                    + (maskedSve && maskedSme) + " sve=" + maskedSve + " sme=" + maskedSme
+                    + " package=" + packageName + " process=" + processName);
+        }
         boolean hiddenApiAccessEnabled = NativeCore.disableHiddenApi();
         if (hiddenApiAccessEnabled) {
             Slog.i(TAG, "profile-crop-native-hooks hidden API access enabled package=" + packageName
@@ -623,7 +633,12 @@ public class BActivityThread extends IBActivityThread.Stub {
             
             
             try {
-                application = BRLoadedApk.get(loadedApk).makeApplication(false, null);
+                if ("com.facebook.katana".equals(packageName)) {
+                    application = createApplicationThroughComponentFactory(
+                            loadedApk, applicationInfo, packageContext);
+                } else {
+                    application = BRLoadedApk.get(loadedApk).makeApplication(false, null);
+                }
             } catch (Exception makeAppException) {
                 VirtualRuntimeTrace.failureOnce("application_create_primary_failed", packageName,
                         processName, getUserId(), makeAppException);
@@ -698,6 +713,35 @@ public class BActivityThread extends IBActivityThread.Stub {
             Slog.e(TAG, "Critical error in handleBindApplication", e);
             throw new RuntimeException("Unable to makeApplication", e);
         }
+    }
+
+    private Application createApplicationThroughComponentFactory(
+            Object loadedApk, ApplicationInfo appInfo, Context packageContext) throws Exception {
+        AppComponentFactory factory = BRLoadedApk.get(loadedApk).mAppComponentFactory();
+        if (factory == null) {
+            String factoryClassName = appInfo.appComponentFactory;
+            if (factoryClassName == null || factoryClassName.isEmpty()) {
+                throw new IllegalStateException("Facebook AppComponentFactory name is unavailable");
+            }
+            ClassLoader factoryLoader = BRLoadedApk.get(loadedApk).getClassLoader();
+            if (factoryLoader == null) {
+                throw new IllegalStateException("Facebook AppComponentFactory class loader is unavailable");
+            }
+            factory = (AppComponentFactory) factoryLoader.loadClass(factoryClassName)
+                    .getDeclaredConstructor().newInstance();
+            BRLoadedApk.get(loadedApk)._set_mAppComponentFactory(factory);
+        }
+        ClassLoader classLoader = BRLoadedApk.get(loadedApk).getClassLoader();
+        if (classLoader == null) {
+            throw new IllegalStateException("Facebook LoadedApk class loader is unavailable");
+        }
+        Application application = factory.instantiateApplication(classLoader, appInfo.className);
+        Method attach = Application.class.getDeclaredMethod("attach", Context.class);
+        attach.setAccessible(true);
+        attach.invoke(application, packageContext);
+        Slog.i(TAG, "Facebook Application created through AppComponentFactory factory="
+                + factory.getClass().getName() + " application=" + application.getClass().getName());
+        return application;
     }
     
     

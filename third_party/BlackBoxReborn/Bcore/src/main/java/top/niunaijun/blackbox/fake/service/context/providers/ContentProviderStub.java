@@ -49,7 +49,7 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         
         
         String methodName = method.getName();
-        
+
         
         
         if ("call".equals(methodName)) {
@@ -86,7 +86,11 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
             } catch (Throwable e) {
                 
                 Throwable cause = e.getCause();
-                if (isUidMismatchError(cause)) {
+                if (isFacebookPushDedupAccessFailure(cause)) {
+                    Slog.w(TAG, "Skipping denied Facebook push-dedup housekeeping method=" + methodName
+                            + "; clone process remains active");
+                    return getSafeDefaultValue(methodName);
+                } else if (isUidMismatchError(cause)) {
                     Slog.w(TAG, "UID mismatch in ContentProvider call, returning safe default: " + cause.getMessage());
                     return getSafeDefaultValue(methodName, method.getReturnType());
                 } else if (cause instanceof RuntimeException) {
@@ -143,6 +147,21 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
             default:
                 return null; 
         }
+    }
+
+    private boolean isFacebookPushDedupAccessFailure(Throwable error) {
+        if (!(error instanceof SecurityException)
+                || !"com.facebook.katana".equals(BActivityThread.getAppPackageName())) {
+            return false;
+        }
+        String message = error.getMessage();
+        boolean knownCloneCaller = message != null
+                && (message.contains("Called by: com.clony")
+                || message.contains("Called by: com.facebook.katana"));
+        return message != null
+                && message.contains("Component access not allowed")
+                && message.contains("com.facebook.messaging.push.dedup.provider.ClientMessagePushDedupInfoProvider$Impl")
+                && knownCloneCaller;
     }
 
     private boolean isSystemProviderAuthority(String authority) {

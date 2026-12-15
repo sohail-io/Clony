@@ -241,6 +241,74 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         }
     }
 
+    private static boolean canLoadFacebookParcelable(ClassLoader classLoader) {
+        if (classLoader == null) return false;
+        try {
+            Class.forName("com.facebook.quickpromotion.model.QuickPromotionDefinition",
+                    false, classLoader);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void logFacebookImmersiveRoute(Activity activity, Intent intent) {
+        if (activity == null || intent == null
+                || !"com.facebook.katana.immersiveactivity.ImmersiveActivity".equals(
+                activity.getClass().getName())) return;
+        android.net.Uri data = intent.getData();
+        Bundle extras = intent.getExtras();
+        String extraKeys;
+        try {
+            extraKeys = extras == null ? "[]"
+                    : new java.util.ArrayList<>(extras.keySet()).toString();
+        } catch (Throwable error) {
+            extraKeys = "<unavailable:" + error.getClass().getSimpleName() + ">";
+        }
+        Log.i(TAG, "Facebook immersive route action=" + intent.getAction()
+                + " dataScheme=" + (data == null ? "<none>" : data.getScheme())
+                + " dataHost=" + (data == null ? "<none>" : data.getHost())
+                + " dataPath=" + (data == null ? "<none>" : data.getPath())
+                + " extraKeys=" + extraKeys
+                + " flags=0x" + Integer.toHexString(intent.getFlags()));
+    }
+
+    private static void prepareFacebookIntentForApi35(Activity activity) {
+        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.VANILLA_ICE_CREAM
+                || activity == null || !"com.facebook.katana".equals(activity.getPackageName())) return;
+        Intent original = activity.getIntent();
+        ClassLoader activityLoader = activity.getClass().getClassLoader();
+        ClassLoader appLoader = BActivityThread.getApplicationClassLoader();
+        ClassLoader loader = canLoadFacebookParcelable(activityLoader) ? activityLoader
+                : canLoadFacebookParcelable(appLoader) ? appLoader : activityLoader;
+        if (original == null || loader == null) return;
+        logFacebookImmersiveRoute(activity, original);
+
+        Parcel parcel = Parcel.obtain();
+        try {
+            // API 35 may have already created lazy Intent-extra values with the
+            // boot loader. Recreate the untouched Intent payload so its Parcelable
+            // values are first resolved with Facebook's virtual app loader.
+            original.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            Intent refreshed = Intent.CREATOR.createFromParcel(parcel);
+            refreshed.setExtrasClassLoader(loader);
+            activity.setIntent(refreshed);
+            Log.i(TAG, "API35 Facebook intent extras loader=" + loader
+                    + " parcelableResolved=" + canLoadFacebookParcelable(loader)
+                    + " oldIntentId=" + System.identityHashCode(original)
+                    + " newIntentId=" + System.identityHashCode(refreshed)
+                    + " activity=" + activity.getClass().getName());
+        } catch (Throwable error) {
+            // Keep the original login flow available if rehydration itself fails.
+            original.setExtrasClassLoader(loader);
+            Log.e(TAG, "API35 failed to rehydrate Facebook activity Intent; applied loader"
+                    + " directly activity=" + activity.getClass().getName(), error);
+        } finally {
+            parcel.recycle();
+        }
+    }
+
     private void checkActivity(Activity activity) {
         Log.d(TAG, "callActivityOnCreate: " + activity.getClass().getName());
         Intent activityIntent = activity.getIntent();
@@ -285,13 +353,16 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         ContextCompat.fix(context);
         Application application = super.newApplication(cl, className, context);
         if (Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM
-                && context != null && "com.instagram.android".equals(context.getPackageName())) {
+                && context != null
+                && ("com.instagram.android".equals(context.getPackageName())
+                || "com.facebook.katana".equals(context.getPackageName()))) {
             boolean activated = NativeCore.activateDeferredProxyHooks();
             Log.i("ClonyCloneProxy", "event=deferred_proxy_hooks_activated result="
                     + (activated ? "success" : "failure") + " stage=after_application_attach"
-                    + " package=com.instagram.android");
+                    + " package=" + context.getPackageName());
             if (!activated) {
-                throw new IllegalStateException("Could not activate Instagram proxy hooks after API 35 Application attach");
+                throw new IllegalStateException("Could not activate proxy hooks after API 35 Application attach"
+                        + " for " + context.getPackageName());
             }
         }
         return application;
@@ -299,6 +370,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle, PersistableBundle persistentState) {
+        prepareFacebookIntentForApi35(activity);
         prepareInstagramActivityState(activity, icicle);
         checkActivity(activity);
         rehydrateInstagramIntentForApi35(activity);
@@ -312,6 +384,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
+        prepareFacebookIntentForApi35(activity);
         prepareInstagramActivityState(activity, icicle);
         checkActivity(activity);
         rehydrateInstagramIntentForApi35(activity);
