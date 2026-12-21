@@ -31,6 +31,8 @@ class CloneShortcutActivity : ComponentActivity() {
     private var removeShortcutTaskOnFinish = false
     private var isPinnedShortcutLaunch = false
     private var cloneRequestsCamera = false
+    private var cloneRequestsMedia = false
+    private var cloneRequestsStorageWrite = false
     private var cloneSmsPermissions = emptyArray<String>()
     private var googleServicesPreflightDone = false
 
@@ -130,20 +132,29 @@ class CloneShortcutActivity : ComponentActivity() {
                         permission == Manifest.permission.RECEIVE_SMS ||
                         permission == Manifest.permission.SEND_SMS
                 }.toTypedArray()
-                val requestsMedia = requestedPermissions.any { permission ->
+                cloneRequestsMedia = requestedPermissions.any { permission ->
                     permission == Manifest.permission.READ_EXTERNAL_STORAGE ||
                         permission == Manifest.permission.READ_MEDIA_IMAGES ||
                         permission == Manifest.permission.READ_MEDIA_VIDEO ||
                         permission == Manifest.permission.READ_MEDIA_AUDIO ||
                         permission == "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
                 }
-                if (requestsMedia && !BlackBoxCore.get().hasStoragePermission()) {
-                    traceShortcut("storage_permission_request", packageName, userId)
-                    BlackBoxCore.get().requestStoragePermission(this@CloneShortcutActivity)
-                    return@launch
+                val requestsVideoMedia = requestedPermissions.any { permission ->
+                    permission == Manifest.permission.READ_EXTERNAL_STORAGE ||
+                        permission == Manifest.permission.READ_MEDIA_VIDEO
                 }
-
-                requestSmsPermissionOrCamera(packageName, userId)
+                // Some modern camera apps omit WRITE_EXTERNAL_STORAGE from their
+                // virtual package metadata. The host still runs at API 28, so
+                // camera apps that can read video need the host's legacy write
+                // grant when they create a recording in shared storage.
+                cloneRequestsStorageWrite = requestedPermissions.contains(Manifest.permission.WRITE_EXTERNAL_STORAGE) ||
+                    (cloneRequestsCamera && requestsVideoMedia)
+                traceShortcut(
+                    "permission_preflight media=$cloneRequestsMedia storageWrite=$cloneRequestsStorageWrite",
+                    packageName,
+                    userId
+                )
+                requestStoragePermissionOrContinue(packageName, userId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -197,16 +208,43 @@ class CloneShortcutActivity : ComponentActivity() {
         }
 
         if (requestCode != BlackBoxCore.getStoragePermissionRequestCode()) return
-        val granted = BlackBoxCore.get().hasStoragePermission()
+        val granted = BlackBoxCore.get().hasStoragePermission(cloneRequestsStorageWrite)
         traceShortcut("storage_permission_result granted=" + granted, packageName, userId)
         if (!granted) {
-            toast("Media access is off; uploads may not show your photos or videos.")
+            val writeDenied = cloneRequestsStorageWrite &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+                    PackageManager.PERMISSION_GRANTED
+            val message = if (writeDenied) {
+                "Storage write access is off; camera recording may not work in this copy."
+            } else {
+                "Media access is off; uploads may not show your photos or videos."
+            }
+            toast(message)
         }
         if (!packageName.isNullOrBlank() && userId >= 1) {
-            requestSmsPermissionOrCamera(packageName, userId)
+            if (granted) {
+                requestStoragePermissionOrContinue(packageName, userId)
+            } else {
+                requestSmsPermissionOrCamera(packageName, userId)
+            }
         } else {
             finishShortcutActivity()
         }
+    }
+
+    private fun requestStoragePermissionOrContinue(packageName: String, userId: Int) {
+        val runtime = BlackBoxCore.get()
+        if (cloneRequestsMedia && !runtime.hasStoragePermission()) {
+            traceShortcut("storage_permission_request write=false", packageName, userId)
+            runtime.requestStoragePermission(this, false)
+            return
+        }
+        if (cloneRequestsStorageWrite && !runtime.hasStoragePermission(true)) {
+            traceShortcut("storage_permission_request write=true", packageName, userId)
+            runtime.requestStoragePermission(this, true)
+            return
+        }
+        requestSmsPermissionOrCamera(packageName, userId)
     }
 
     private fun requestSmsPermissionOrCamera(packageName: String, userId: Int) {

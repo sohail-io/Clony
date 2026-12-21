@@ -53,11 +53,7 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         
         
         
-        if ("call".equals(methodName)) {
-            if (!fixGoogleProviderCallAttribution(args)) {
-                AttributionSourceUtils.fixAttributionSourceInArgs(args);
-            }
-        } else {
+        if (!"call".equals(methodName)) {
             
             if (args != null && args.length > 0) {
                 for (int i = 0; i < args.length; i++) {
@@ -72,8 +68,10 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                     }
                 }
                 
-                AttributionSourceUtils.fixAttributionSourceInArgs(args);
             }
+        }
+        if (!fixProviderAttribution(args)) {
+            AttributionSourceUtils.fixAttributionSourceInArgs(args);
         }
         
         
@@ -89,7 +87,9 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                 
                 Throwable cause = e.getCause();
                 if (isUidMismatchError(cause)) {
-                    Slog.w(TAG, "UID mismatch in ContentProvider call, returning safe default: " + cause.getMessage());
+                    Slog.w(TAG, "UID mismatch in ContentProvider " + methodName
+                            + " provider=" + mAppPkg + ", returning safe default: "
+                            + cause.getMessage());
                     return getSafeDefaultValue(methodName, method.getReturnType());
                 } else if (cause instanceof RuntimeException) {
                     String message = cause.getMessage();
@@ -116,7 +116,9 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
             
             Throwable cause = e.getCause();
             if (isUidMismatchError(cause)) {
-                Slog.w(TAG, "UID mismatch in " + methodName + ", returning safe default: " + cause.getMessage());
+                Slog.w(TAG, "UID mismatch in ContentProvider " + methodName
+                        + " provider=" + mAppPkg + ", returning safe default: "
+                        + cause.getMessage());
                 return getSafeDefaultValue(methodName, method.getReturnType());
             }
             throw e.getCause();
@@ -124,14 +126,13 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
     }
 
     /**
-     * Virtual Google providers receive Binder calls from Clony's real host UID,
-     * while the cloned app's AttributionSource contains a virtual UID. Reflection
-     * cannot reliably rewrite AttributionSource on Android 12+, so rebuild the
-     * source with the matching host identity before forwarding the provider call.
+     * Content providers invoked from a virtual app run through Clony's host
+     * process. Binder therefore sees the host UID, while AttributionSource can
+     * still carry the virtual UID. On Android 12+, rebuild that direct source
+     * with the host identity instead of relying on hidden-field mutation.
      */
-    private boolean fixGoogleProviderCallAttribution(Object[] args) {
-        if (args == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S
-                || !isGoogleProviderPackage(mAppPkg)) {
+    private boolean fixProviderAttribution(Object[] args) {
+        if (args == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             return false;
         }
 
@@ -149,23 +150,16 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
                 if (args[i] != null && sourceClass.isInstance(args[i])) {
                     args[i] = hostSource;
                     replaced = true;
+                    Slog.d(TAG, "Replaced provider AttributionSource with host identity"
+                            + " provider=" + mAppPkg + " argIndex=" + i);
                 }
-            }
-            if (replaced) {
-                Slog.d(TAG, "Replaced virtual Google provider AttributionSource with host identity");
             }
             return replaced;
         } catch (Throwable error) {
-            Slog.w(TAG, "Could not rebuild virtual Google provider AttributionSource: "
+            Slog.w(TAG, "Could not rebuild provider AttributionSource: "
                     + error.getMessage());
             return false;
         }
-    }
-
-    private boolean isGoogleProviderPackage(String packageName) {
-        return "com.google.android.gms".equals(packageName)
-                || "com.google.android.gsf".equals(packageName)
-                || "com.android.vending".equals(packageName);
     }
 
     private Object getSafeDefaultValue(String methodName) {

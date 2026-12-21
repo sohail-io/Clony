@@ -190,7 +190,8 @@ static jint readNativeInt(JNIEnv *env, jclass, jlong address) {
 
 // Whitelist the framework service caches this JNI helper can read or update.
 enum class FrameworkServiceKind {
-    Permission, Vibrator, RoleManager, ConnectivityManager, Fragments, Credential, Locale
+    Permission, Vibrator, RoleManager, ConnectivityManager, Fragments, Credential, Locale,
+    SafetyCenter
 };
 
 struct FrameworkServiceAccess {
@@ -250,6 +251,12 @@ static void accessFrameworkService(JNIEnv *env, FrameworkServiceAccess *request)
             ownerName = "android/app/LocaleManager";
             interfaceName = "android/app/ILocaleManager";
             signature = "Landroid/app/ILocaleManager;";
+            fieldName = "mService";
+            break;
+        case FrameworkServiceKind::SafetyCenter:
+            ownerName = "android/safetycenter/SafetyCenterManager";
+            interfaceName = "android/safetycenter/ISafetyCenterManager";
+            signature = "Landroid/safetycenter/ISafetyCenterManager;";
             fieldName = "mService";
             break;
         default:
@@ -322,16 +329,18 @@ static jobject frameworkServiceAccess(JNIEnv *env, jobject manager, jstring inte
     const bool connectivityManager = std::strcmp(name, "android.net.IConnectivityManager") == 0;
     const bool fragments = std::strcmp(name, "android.app.FragmentController") == 0;
     const bool credential = std::strcmp(name, "android.credentials.ICredentialManager") == 0;
+    const bool safetyCenter = std::strcmp(name, "android.safetycenter.ISafetyCenterManager") == 0;
     env->ReleaseStringUTFChars(interfaceName, name);
     if ((!permission && !vibrator && !roleManager && !connectivityManager
-            && !fragments && !credential && !locale)
+            && !fragments && !credential && !locale && !safetyCenter)
             || (fragments && write)) return nullptr;
     const FrameworkServiceKind kind = permission ? FrameworkServiceKind::Permission
             : vibrator ? FrameworkServiceKind::Vibrator
             : roleManager ? FrameworkServiceKind::RoleManager
             : connectivityManager ? FrameworkServiceKind::ConnectivityManager
             : fragments ? FrameworkServiceKind::Fragments
-            : credential ? FrameworkServiceKind::Credential : FrameworkServiceKind::Locale;
+            : credential ? FrameworkServiceKind::Credential
+            : locale ? FrameworkServiceKind::Locale : FrameworkServiceKind::SafetyCenter;
 
     // The build disables C++ exceptions. pthread reports creation failure as an
     // error code, unlike std::thread's throwing constructor in this configuration.

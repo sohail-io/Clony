@@ -88,6 +88,14 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
                             + "handling " + describeCall(args) + " through the safe fallback");
                     return replaceAndroidIdCallResult(args, rejectedCallResult(args));
                 }
+                if (cause instanceof SecurityException && message != null
+                        && message.contains("android.permission.READ_DEVICE_CONFIG")
+                        && isDeviceConfigReadCall(args)
+                        && isVirtualGoogleService()) {
+                    Slog.d("SystemProviderStub", "Returning empty DeviceConfig values to virtual package="
+                            + getVirtualPackageName());
+                    return rejectedCallResult(args);
+                }
                 if (cause instanceof SecurityException && isSettingsWriteCall(args)) {
                     Slog.w("SystemProviderStub", "Ignoring denied settings write "
                             + describeCall(args) + " from virtual package="
@@ -301,6 +309,20 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
             }
         }
         return false;
+    }
+
+    private boolean isDeviceConfigReadCall(Object[] args) {
+        if (args == null) return false;
+        for (Object arg : args) {
+            if ("LIST_config".equals(arg)) return true;
+        }
+        return false;
+    }
+
+    private boolean isVirtualGoogleService() {
+        String packageName = getVirtualPackageName();
+        return "com.google.android.gsf".equals(packageName)
+                || "com.google.android.gms".equals(packageName);
     }
 
     private void fixCallAttribution(Object[] args) {

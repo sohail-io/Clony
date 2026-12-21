@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.IIntentReceiver;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.PackageInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
@@ -138,6 +139,35 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                         ? BlackBoxCore.getBPackageManager().resolveContentProvider(
                                 authority, GET_META_DATA, BActivityThread.getUserId())
                         : null;
+                if (googleProviderAuthority && virtualGoogleProvider == null) {
+                    // Some GMS authorities are omitted from the virtual authority
+                    // index even though their provider is present in the package.
+                    // Find it from the virtual package's provider list and resolve
+                    // it by component, still inside the selected virtual user.
+                    String[] googlePackages = {"com.google.android.gms", "com.google.android.gsf",
+                            "com.android.vending"};
+                    for (String packageName : googlePackages) {
+                        if (!BlackBoxCore.get().isInstalled(packageName, BActivityThread.getUserId())) {
+                            continue;
+                        }
+                        PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(
+                                packageName, PackageManager.GET_PROVIDERS | GET_META_DATA,
+                                BActivityThread.getUserId());
+                        if (packageInfo == null || packageInfo.providers == null) continue;
+                        for (ProviderInfo provider : packageInfo.providers) {
+                            if (!containsAuthority(provider.authority, authority)) continue;
+                            ProviderInfo componentInfo = BlackBoxCore.getBPackageManager().getProviderInfo(
+                                    new ComponentName(packageName, provider.name), GET_META_DATA,
+                                    BActivityThread.getUserId());
+                            virtualGoogleProvider = componentInfo != null ? componentInfo : provider;
+                            Slog.i(TAG, "Resolved Google provider by virtual package list authority="
+                                    + authority + " package=" + packageName + " component="
+                                    + provider.name);
+                            break;
+                        }
+                        if (virtualGoogleProvider != null) break;
+                    }
+                }
 
                 if (BuildCompat.isQ()) {
                     args[1] = BlackBoxCore.getHostPkg();
@@ -146,10 +176,16 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 boolean useRealProvider = auth.equals("settings")
                         || auth.equals("media")
                         || auth.equals("telephony")
+                        // SetupWizard is a host system package rather than a virtual clone.
+                        // GMS account setup reads this provider while checking the device.
+                        || auth.equals("com.google.android.setupwizard.partner")
                         || auth.equals("com.huawei.android.launcher.settings")
                         || auth.equals("com.hihonor.android.launcher.settings")
                         || (googleProviderAuthority && virtualGoogleProvider == null);
                 if (useRealProvider) {
+                    if (auth.equals("com.google.android.setupwizard.partner")) {
+                        Slog.i(TAG, "SetupWizard provider requested through getContentProvider");
+                    }
                     if (auth.equals("media")) {
                         int userIndex = getUserIndex();
                         if (userIndex >= 0 && userIndex < args.length
@@ -188,15 +224,28 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                                         providerInfo.packageName,
                                         providerInfo.processName,
                                         BActivityThread.getUserId());
+                        if (appConfig == null) {
+                            Slog.e(TAG, "Could not start virtual provider process package="
+                                    + providerInfo.packageName + " authority=" + authority
+                                    + " userId=" + BActivityThread.getUserId());
+                            return null;
+                        }
                         if (appConfig.bpid != BActivityThread.getAppPid()) {
                             providerBinder = BlackBoxCore.getBActivityManager()
+                                    .acquireContentProviderClient(providerInfo);
+                        } else {
+                            // A provider in this app process is already attached
+                            // to the local ActivityThread. Acquire its binder from
+                            // that thread instead of returning a null holder.
+                            providerBinder = BActivityThread.currentActivityThread()
                                     .acquireContentProviderClient(providerInfo);
                         }
                         args[authIndex] = ProxyManifest.getProxyAuthorities(appConfig.bpid);
                         args[getUserIndex()] = BlackBoxCore.getHostUserId();
                     }
-                    if (providerBinder == null)
+                    if (providerBinder == null) {
                         return null;
+                    }
 
                     content = method.invoke(who, args);
                     Reflector.with(content).field("info").set(providerInfo);
@@ -214,6 +263,14 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             return method.invoke(who, args);
         }
 
+        private static boolean containsAuthority(String authorityList, String authority) {
+            if (authorityList == null || authority == null) return false;
+            for (String candidate : authorityList.split(";")) {
+                if (authority.equals(candidate)) return true;
+            }
+            return false;
+        }
+
         protected int getAuthIndex() {
             
             if (BuildCompat.isQ()) {
@@ -226,6 +283,45 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         protected int getUserIndex() {
             return getAuthIndex() + 1;
         }
+    }
+
+    @ProxyMethod("getContentProviderExternal")
+    public static class GetContentProviderExternal extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return acquireExternalSetupWizardProvider(who, method, args);
+        }
+    }
+
+    @ProxyMethod("getContentProviderExternalUnchecked")
+    public static class GetContentProviderExternalUnchecked extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            return acquireExternalSetupWizardProvider(who, method, args);
+        }
+    }
+
+    private static Object acquireExternalSetupWizardProvider(Object who, Method method,
+            Object[] args) throws Throwable {
+        if (args == null || args.length < 2
+                || !"com.google.android.setupwizard.partner".equals(args[0])) {
+            return method.invoke(who, args);
+        }
+
+        int requestedUserId = args[1] instanceof Integer ? (Integer) args[1] : -1;
+        int hostUserId = BlackBoxCore.getHostUserId();
+        if (requestedUserId != hostUserId) {
+            args[1] = hostUserId;
+        }
+
+        Object content = method.invoke(who, args);
+        Slog.i(TAG, "SetupWizard provider requested through " + method.getName()
+                + " userId=" + requestedUserId + " hostUserId=" + hostUserId
+                + " holder=" + (content == null ? "null" : content.getClass().getName()));
+        if (content != null) {
+            ContentProviderDelegate.update(content, "com.google.android.setupwizard.partner");
+        }
+        return content;
     }
 
     @ProxyMethod("startService")
@@ -862,6 +958,17 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             }
             MethodParameterUtils.replaceLastUid(args);
             String permission = (String) args[0];
+            String virtualPackage = BActivityThread.getAppPackageName();
+            if ("android.permission.READ_DEVICE_CONFIG".equals(permission)
+                    && ("com.google.android.gsf".equals(virtualPackage)
+                    || "com.google.android.gms".equals(virtualPackage))) {
+                return PackageManager.PERMISSION_GRANTED;
+            }
+            if (shouldGrantVirtualBackupPermission(permission, virtualPackage)) {
+                Slog.i(TAG, "virtual_permission_granted permission=android.permission.BACKUP"
+                        + " package=" + virtualPackage + " userId=" + BActivityThread.getUserId());
+                return PackageManager.PERMISSION_GRANTED;
+            }
             if (HostRuntimePermissions.isSmsPermission(permission)
                     && !HostRuntimePermissions.isSmsPermissionRequestedByCurrentClone(permission)) {
                 return PackageManager.PERMISSION_DENIED;
@@ -916,6 +1023,17 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 return checkInternetPermission(who, method, args);
             }
             String permission = (String) args[0];
+            String virtualPackage = BActivityThread.getAppPackageName();
+            if ("android.permission.READ_DEVICE_CONFIG".equals(permission)
+                    && ("com.google.android.gsf".equals(virtualPackage)
+                    || "com.google.android.gms".equals(virtualPackage))) {
+                return PackageManager.PERMISSION_GRANTED;
+            }
+            if (shouldGrantVirtualBackupPermission(permission, virtualPackage)) {
+                Slog.i(TAG, "virtual_permission_granted permission=android.permission.BACKUP"
+                        + " package=" + virtualPackage + " userId=" + BActivityThread.getUserId());
+                return PackageManager.PERMISSION_GRANTED;
+            }
             if (HostRuntimePermissions.isSmsPermission(permission)
                     && !HostRuntimePermissions.isSmsPermissionRequestedByCurrentClone(permission)) {
                 return PackageManager.PERMISSION_DENIED;
@@ -951,6 +1069,12 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         return Manifest.permission.ACCOUNT_MANAGER.equals(permission)
                 && "com.google.android.gms".equals(virtualPackage)
                 && checkedUid == expectedUid;
+    }
+
+    public static boolean shouldGrantVirtualBackupPermission(String permission,
+            String virtualPackage) {
+        return "android.permission.BACKUP".equals(permission)
+                && "com.google.android.gms".equals(virtualPackage);
     }
 
     

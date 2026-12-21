@@ -2,6 +2,7 @@ package top.niunaijun.blackbox.fake.service;
 
 import android.content.Context;
 import android.os.Bundle;
+import android.os.Process;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -95,6 +96,30 @@ public class IUserManagerProxy extends BinderInvocationStub {
         }
     }
 
+    @ProxyMethod("isUserOfType")
+    public static class IsUserOfType extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String virtualPackage = BActivityThread.getAppPackageName();
+            if (virtualPackage == null || args == null || args.length < 2
+                    || !(args[0] instanceof Integer) || !(args[1] instanceof String)) {
+                return method.invoke(who, args);
+            }
+
+            int requestedUserId = (Integer) args[0];
+            String requestedType = (String) args[1];
+            int hostUserId = Process.myUid() / 100000;
+            boolean matches = requestedUserId == hostUserId
+                    && "android.os.usertype.full.SYSTEM".equals(requestedType);
+            Slog.i(TAG, "virtual_user_type package=" + virtualPackage
+                    + " requestedUserId=" + requestedUserId
+                    + " hostUserId=" + hostUserId
+                    + " requestedType=" + requestedType
+                    + " result=" + matches);
+            return matches;
+        }
+    }
+
     @ProxyMethod("getSeedAccountOptions")
     public static class GetSeedAccountOptions extends MethodHook {
         @Override
@@ -104,6 +129,19 @@ public class IUserManagerProxy extends BinderInvocationStub {
                 Slog.i(TAG, "virtual_seed_account_options package=" + virtualPackage
                         + " userId=" + BActivityThread.getUserId() + " result=empty");
                 return null;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("isUserUnlocked")
+    public static class IsUserUnlocked extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String virtualPackage = BActivityThread.getAppPackageName();
+            if ("com.google.android.gsf".equals(virtualPackage)
+                    || "com.google.android.gms".equals(virtualPackage)) {
+                return true;
             }
             return method.invoke(who, args);
         }

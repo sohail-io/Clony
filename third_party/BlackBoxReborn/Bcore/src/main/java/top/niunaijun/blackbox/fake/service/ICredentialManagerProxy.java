@@ -3,6 +3,7 @@ package top.niunaijun.blackbox.fake.service;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.IBinder;
+import android.os.Parcel;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -30,6 +31,10 @@ public final class ICredentialManagerProxy extends BinderInvocationStub {
             "android.permission.CREDENTIAL_MANAGER_SET_ALLOWED_PROVIDERS";
     private static final String NO_CREDENTIAL_TYPE =
             "android.credentials.GetCredentialException.TYPE_NO_CREDENTIAL";
+    private static final String GET_CREDENTIAL_CALLBACK_DESCRIPTOR =
+            "android.credentials.IGetCredentialCallback";
+    private static final int GET_CREDENTIAL_CALLBACK_ON_ERROR_TRANSACTION =
+            IBinder.FIRST_CALL_TRANSACTION + 2;
     private static final String INSTAGRAM_PACKAGE = "com.instagram.android";
     private static volatile Object sCredentialManagerInterface;
 
@@ -203,6 +208,10 @@ public final class ICredentialManagerProxy extends BinderInvocationStub {
         }
 
         private static void deliverNoCredential(Object callback) throws Throwable {
+            if (callback instanceof IBinder) {
+                deliverNoCredentialOverBinder((IBinder) callback);
+                return;
+            }
             try {
                 Method onError = callback.getClass().getMethod("onError", String.class, String.class);
                 onError.invoke(callback, NO_CREDENTIAL_TYPE,
@@ -211,6 +220,26 @@ public final class ICredentialManagerProxy extends BinderInvocationStub {
                 throw error.getCause();
             } catch (ReflectiveOperationException error) {
                 throw new IllegalStateException("Cannot return credential fallback to clone", error);
+            }
+        }
+
+        private static void deliverNoCredentialOverBinder(IBinder callback) throws Throwable {
+            String descriptor = callback.getInterfaceDescriptor();
+            if (!GET_CREDENTIAL_CALLBACK_DESCRIPTOR.equals(descriptor)) {
+                throw new IllegalStateException("Unexpected credential callback " + descriptor);
+            }
+
+            Parcel data = Parcel.obtain();
+            try {
+                data.writeInterfaceToken(GET_CREDENTIAL_CALLBACK_DESCRIPTOR);
+                data.writeString(NO_CREDENTIAL_TYPE);
+                data.writeString("No credential providers are available for this request.");
+                if (!callback.transact(GET_CREDENTIAL_CALLBACK_ON_ERROR_TRANSACTION, data,
+                        null, IBinder.FLAG_ONEWAY)) {
+                    throw new IllegalStateException("Credential callback rejected no-credential result");
+                }
+            } finally {
+                data.recycle();
             }
         }
     }

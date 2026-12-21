@@ -4,8 +4,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.IInterface;
 import android.util.ArrayMap;
+import android.util.Log;
 
 import java.lang.reflect.Proxy;
+import java.lang.reflect.InvocationHandler;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -38,8 +40,20 @@ public class ContentProviderDelegate {
             iInterface = BRIActivityManagerContentProviderHolder.get(holder).provider();
         }
 
-        if (iInterface instanceof Proxy)
-            return;
+        boolean setupWizardProvider = "com.google.android.setupwizard.partner".equals(auth);
+        if (iInterface instanceof Proxy) {
+            InvocationHandler handler = Proxy.getInvocationHandler(iInterface);
+            if ((handler instanceof ContentProviderStub || handler instanceof SystemProviderStub)
+                    && !setupWizardProvider) {
+                return;
+            }
+        }
+        if (setupWizardProvider) {
+            Log.i(TAG, "Wrapping SetupWizard provider interface="
+                    + (iInterface == null ? "null" : iInterface.getClass().getName())
+                    + " proxy=" + (iInterface instanceof Proxy)
+                    + " hostPackage=" + BlackBoxCore.getHostPkg());
+        }
         IInterface bContentProvider;
         switch (auth) {
             case "media":

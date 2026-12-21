@@ -1085,6 +1085,10 @@ public class BlackBoxCore extends ClientConfiguration {
     public boolean hasStoragePermission() {
         return StoragePermissionHelper.hasStoragePermission(sContext);
     }
+
+    public boolean hasStoragePermission(boolean requireWrite) {
+        return StoragePermissionHelper.hasStoragePermission(sContext, requireWrite);
+    }
     
     
     public boolean hasAllFilesAccess() {
@@ -1099,6 +1103,10 @@ public class BlackBoxCore extends ClientConfiguration {
     
     public void requestStoragePermission(android.app.Activity activity) {
         StoragePermissionHelper.requestStoragePermission(activity);
+    }
+
+    public void requestStoragePermission(android.app.Activity activity, boolean requireWrite) {
+        StoragePermissionHelper.requestStoragePermission(activity, requireWrite);
     }
     
     

@@ -5,6 +5,7 @@ import android.os.IBinder;
 import android.telephony.TelephonyManager;
 import android.util.Log;
 
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.List;
 
@@ -140,10 +141,27 @@ public class ITelephonyManagerProxy extends BinderInvocationStub {
         // Binder observes Clony's real host UID. Pair that UID with the host
         // package for these identifier reads before Android checks access.
         MethodParameterUtils.replaceFirstAppPkg(args);
-        Object platformValue = method.invoke(who, args);
         String packageName = BActivityThread.getAppPackageName();
         int userId = BActivityThread.getUserId();
         CloneNetworkIdentityStore.Options options = identityOptions();
+        Object platformValue;
+        try {
+            platformValue = method.invoke(who, args);
+        } catch (InvocationTargetException error) {
+            Throwable cause = error.getCause();
+            if (cause instanceof SecurityException) {
+                Slog.d(TAG, "telephony_identifier_unavailable method=" + method.getName()
+                        + " package=" + packageName + " userId=" + userId
+                        + " reason=permission_denied");
+                return null;
+            }
+            throw cause == null ? error : cause;
+        } catch (SecurityException error) {
+            Slog.d(TAG, "telephony_identifier_unavailable method=" + method.getName()
+                    + " package=" + packageName + " userId=" + userId
+                    + " reason=permission_denied");
+            return null;
+        }
         if (isSimProfileActive(options)
                 && ("imei".equals(identifierKind) || "device_id".equals(identifierKind))) {
             return VirtualDeviceIdentity.getTelephonyId(

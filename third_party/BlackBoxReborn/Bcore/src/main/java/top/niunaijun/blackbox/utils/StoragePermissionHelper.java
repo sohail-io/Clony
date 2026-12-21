@@ -33,13 +33,23 @@ public class StoragePermissionHelper {
     
     
     public static boolean hasStoragePermission(Context context) {
+        return hasStoragePermission(context, false);
+    }
+
+    public static boolean hasStoragePermission(Context context, boolean requireWrite) {
+        boolean legacyWriteApplies = context.getApplicationInfo().targetSdkVersion
+                < Build.VERSION_CODES.R;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             // Clony currently targets API 28. Android keeps using the legacy
             // storage permission for apps below API 33, even when newer media
             // permissions are also declared and granted.
             if (context.getApplicationInfo().targetSdkVersion < Build.VERSION_CODES.TIRAMISU) {
-                return ContextCompat.checkSelfPermission(context,
+                boolean canRead = ContextCompat.checkSelfPermission(context,
                         Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+                boolean canWrite = !requireWrite || !legacyWriteApplies ||
+                        ContextCompat.checkSelfPermission(context,
+                                Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+                return canRead && canWrite;
             }
             
             return ContextCompat.checkSelfPermission(context, 
@@ -52,16 +62,19 @@ public class StoragePermissionHelper {
                     ContextCompat.checkSelfPermission(context,
                     Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED);
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            
-            return Environment.isExternalStorageManager() ||
-                   ContextCompat.checkSelfPermission(context, 
+            boolean fullAccess = Environment.isExternalStorageManager();
+            boolean canRead = ContextCompat.checkSelfPermission(context,
                     Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+            boolean canWrite = !requireWrite || !legacyWriteApplies ||
+                    ContextCompat.checkSelfPermission(context,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+            return fullAccess || (canRead && canWrite);
         } else {
-            
-            return ContextCompat.checkSelfPermission(context, 
-                    Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED &&
-                   ContextCompat.checkSelfPermission(context, 
+            boolean canRead = ContextCompat.checkSelfPermission(context,
+                    Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+            boolean canWrite = ContextCompat.checkSelfPermission(context,
                     Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+            return canRead && canWrite;
         }
     }
     
@@ -104,10 +117,20 @@ public class StoragePermissionHelper {
     
     
     public static void requestStoragePermission(Activity activity) {
+        requestStoragePermission(activity, false);
+    }
+
+    public static void requestStoragePermission(Activity activity, boolean requireWrite) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (activity.getApplicationInfo().targetSdkVersion < Build.VERSION_CODES.TIRAMISU) {
+                boolean requestLegacyWrite = requireWrite && activity.getApplicationInfo().targetSdkVersion
+                        < Build.VERSION_CODES.R;
+                String[] permissions = requestLegacyWrite
+                        ? new String[]{Manifest.permission.READ_EXTERNAL_STORAGE,
+                                Manifest.permission.WRITE_EXTERNAL_STORAGE}
+                        : new String[]{Manifest.permission.READ_EXTERNAL_STORAGE};
                 ActivityCompat.requestPermissions(activity,
-                        new String[]{Manifest.permission.READ_EXTERNAL_STORAGE},
+                        permissions,
                         REQUEST_CODE_STORAGE_PERMISSION);
                 return;
             }
@@ -120,13 +143,20 @@ public class StoragePermissionHelper {
                             Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
                     },
                     REQUEST_CODE_STORAGE_PERMISSION);
-        } else {
-            
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            boolean requestLegacyWrite = requireWrite && activity.getApplicationInfo().targetSdkVersion
+                    < Build.VERSION_CODES.R;
+            String[] permissions = requestLegacyWrite
+                    ? new String[]{Manifest.permission.READ_EXTERNAL_STORAGE,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE}
+                    : new String[]{Manifest.permission.READ_EXTERNAL_STORAGE};
             ActivityCompat.requestPermissions(activity,
-                    new String[]{
-                            Manifest.permission.READ_EXTERNAL_STORAGE,
-                            Manifest.permission.WRITE_EXTERNAL_STORAGE
-                    },
+                    permissions,
+                    REQUEST_CODE_STORAGE_PERMISSION);
+        } else {
+            ActivityCompat.requestPermissions(activity,
+                    new String[]{Manifest.permission.READ_EXTERNAL_STORAGE,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE},
                     REQUEST_CODE_STORAGE_PERMISSION);
         }
     }

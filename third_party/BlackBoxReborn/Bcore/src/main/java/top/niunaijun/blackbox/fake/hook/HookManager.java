@@ -18,8 +18,10 @@ import top.niunaijun.blackbox.fake.service.IActivityClientProxy;
 import top.niunaijun.blackbox.fake.service.IActivityManagerProxy;
 import top.niunaijun.blackbox.fake.service.IActivityTaskManagerProxy;
 import top.niunaijun.blackbox.fake.service.IAlarmManagerProxy;
+import top.niunaijun.blackbox.fake.service.IBackupManagerProxy;
 import top.niunaijun.blackbox.fake.service.IAppOpsManagerProxy;
 import top.niunaijun.blackbox.fake.service.IUsageStatsManagerProxy;
+import top.niunaijun.blackbox.fake.service.IGrammaticalInflectionManagerProxy;
 import top.niunaijun.blackbox.fake.service.IAppWidgetManagerProxy;
 import top.niunaijun.blackbox.fake.service.IAttributionSourceProxy;
 import top.niunaijun.blackbox.fake.service.IAutofillManagerProxy;
@@ -133,6 +135,7 @@ public class HookManager {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 addInjector(new ILocaleManagerProxy());
                 addInjector(new ISafetyCenterManagerProxy());
+                addInjector(new IGrammaticalInflectionManagerProxy());
             }
             addInjector(new RestrictionsManagerStub());
             addInjector(new IMediaSessionManagerProxy());
@@ -160,6 +163,7 @@ public class HookManager {
             addInjector(new ITelephonyRegistryProxy());
             addInjector(new IDevicePolicyManagerProxy());
             addInjector(new IAccountManagerProxy());
+            addInjector(new IBackupManagerProxy());
             addInjector(new top.niunaijun.blackbox.fake.service.IClipboardManagerProxy());
             addInjector(new top.niunaijun.blackbox.fake.service.IInputMethodManagerProxy());
             addInjector(new NetworkPermissionCompat());

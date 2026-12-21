@@ -4,6 +4,7 @@ import android.content.pm.PackageManager;
 
 import black.android.os.BRServiceManager;
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.service.base.ValueMethodProxy;
@@ -96,6 +97,14 @@ public class IPermissionManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if ("checkPermission".equals(methodName)
+                    && args != null && args.length > 0
+                    && "android.permission.BACKUP".equals(args[0])
+                    && "com.google.android.gms".equals(BActivityThread.getAppPackageName())) {
+                Slog.i(TAG, "virtual_permission_granted permission=android.permission.BACKUP"
+                        + " package=com.google.android.gms userId=" + BActivityThread.getUserId());
+                return PackageManager.PERMISSION_GRANTED;
+            }
             if ("checkPermission".equals(methodName)
                     && HostRuntimePermissions.hasUnrequestedSmsPermission(args)) {
                 return PackageManager.PERMISSION_DENIED;

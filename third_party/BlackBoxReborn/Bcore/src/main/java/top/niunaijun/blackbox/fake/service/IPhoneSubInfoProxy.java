@@ -1,6 +1,7 @@
 package top.niunaijun.blackbox.fake.service;
 
 import java.lang.reflect.Method;
+import java.lang.reflect.InvocationTargetException;
 
 import black.android.os.BRServiceManager;
 import black.com.android.internal.telephony.BRIPhoneSubInfoStub;
@@ -11,6 +12,7 @@ import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.utils.MethodParameterUtils;
+import top.niunaijun.blackbox.utils.Slog;
 
 
 public class IPhoneSubInfoProxy extends BinderInvocationStub {
@@ -57,7 +59,21 @@ public class IPhoneSubInfoProxy extends BinderInvocationStub {
             return ITelephonyManagerProxy.simulatedIccid(options);
         }
         if (options.hideSimOperatorInfo || options.matchProxyRegion) return null;
-        return method.invoke(who, args);
+        try {
+            return method.invoke(who, args);
+        } catch (InvocationTargetException error) {
+            Throwable cause = error.getCause();
+            if (cause instanceof SecurityException) {
+                Slog.d(TAG, "sim_serial_unavailable method=" + method.getName()
+                        + " reason=permission_denied");
+                return null;
+            }
+            throw cause == null ? error : cause;
+        } catch (SecurityException error) {
+            Slog.d(TAG, "sim_serial_unavailable method=" + method.getName()
+                    + " reason=permission_denied");
+            return null;
+        }
     }
 
     @ProxyMethod("getDeviceId")

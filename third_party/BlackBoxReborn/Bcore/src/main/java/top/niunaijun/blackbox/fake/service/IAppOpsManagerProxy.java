@@ -3,7 +3,10 @@ package top.niunaijun.blackbox.fake.service;
 import android.app.AppOpsManager;
 import android.content.Context;
 import android.os.IBinder;
+import android.os.Parcel;
+import android.os.Parcelable;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 
 import black.android.app.BRAppOpsManager;
@@ -51,7 +54,12 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
             methodName.startsWith("note") || 
             methodName.startsWith("start")) {
             Slog.d(TAG, "AppOps invoke: Bypassing system for " + methodName + ", allowing operation");
-            return AppOpsManager.MODE_ALLOWED;
+            if (method.getReturnType() == int.class || method.getReturnType() == Integer.class) {
+                return AppOpsManager.MODE_ALLOWED;
+            }
+            if ("android.app.SyncNotedAppOp".equals(method.getReturnType().getName())) {
+                return createAllowedSyncNotedAppOp(method, args);
+            }
         }
         
         
@@ -79,6 +87,51 @@ public class IAppOpsManagerProxy extends BinderInvocationStub {
     @Override
     public boolean isBadEnv() {
         return false;
+    }
+
+    private Object createAllowedSyncNotedAppOp(Method method, Object[] args) throws Exception {
+        int opCode = -1;
+        String packageName = null;
+        String attributionTag = null;
+        if (args != null) {
+            for (Object arg : args) {
+                if (arg instanceof Integer && opCode < 0) {
+                    opCode = (Integer) arg;
+                } else if (arg instanceof String) {
+                    if (packageName == null) {
+                        packageName = (String) arg;
+                    } else if (attributionTag == null) {
+                        attributionTag = (String) arg;
+                    }
+                }
+            }
+        }
+        if (opCode < 0) {
+            throw new IllegalStateException("AppOps start operation did not include an op code");
+        }
+        try {
+            Constructor<?> constructor = method.getReturnType().getConstructor(
+                    int.class, int.class, String.class, String.class);
+            return constructor.newInstance(AppOpsManager.MODE_ALLOWED, opCode,
+                    attributionTag, packageName);
+        } catch (NoSuchMethodException android14Constructor) {
+            // Android 14's SyncNotedAppOp has no packageName field; newer
+            // releases add it. Its three-argument mode constructor is hidden,
+            // so use the stable Parcelable wire format to preserve MODE_ALLOWED.
+            Parcel parcel = Parcel.obtain();
+            try {
+                parcel.writeByte((byte) (attributionTag == null ? 0 : 0x4));
+                parcel.writeInt(AppOpsManager.MODE_ALLOWED);
+                parcel.writeInt(opCode);
+                if (attributionTag != null) parcel.writeString(attributionTag);
+                parcel.setDataPosition(0);
+                java.lang.reflect.Field creatorField = method.getReturnType().getField("CREATOR");
+                Parcelable.Creator<?> creator = (Parcelable.Creator<?>) creatorField.get(null);
+                return creator.createFromParcel(parcel);
+            } finally {
+                parcel.recycle();
+            }
+        }
     }
 
     @ProxyMethod("noteProxyOperation")

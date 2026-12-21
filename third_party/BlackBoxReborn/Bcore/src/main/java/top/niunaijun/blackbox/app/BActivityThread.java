@@ -8,7 +8,6 @@ import android.app.job.JobService;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.ContentProvider;
-import android.content.ContentProviderClient;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
@@ -50,13 +49,14 @@ import black.android.app.BRActivityThread;
 import black.android.app.BRActivityThreadActivityClientRecord;
 import black.android.app.BRActivityThreadAppBindData;
 import black.android.app.BRActivityThreadNMR1;
+import black.android.app.BRActivityThreadProviderClientRecordP;
 import black.android.app.BRActivityThreadQ;
 import black.android.app.BRContextImpl;
+import black.android.content.BRContentProviderHolderOreo;
 import black.android.app.BRLoadedApk;
 import black.android.app.BRService;
 import black.android.app.LoadedApk;
 import black.android.content.BRBroadcastReceiver;
-import black.android.content.BRContentProviderClient;
 import black.android.content.res.BRAssetManager;
 import black.android.graphics.BRCompatibility;
 import black.android.security.net.config.BRNetworkSecurityConfigProvider;
@@ -690,6 +690,8 @@ public class BActivityThread extends IBActivityThread.Stub {
             BRActivityThread.get(BlackBoxCore.mainThread())._set_mInitialApplication(mInitialApplication);
             ContextCompat.fix((Context) BRActivityThread.get(BlackBoxCore.mainThread()).getSystemContext());
             ContextCompat.fix(mInitialApplication);
+            top.niunaijun.blackbox.utils.GoogleDeviceConfigPermissionContext.install(
+                    mInitialApplication, packageName);
             IOCore.get().exposeVirtualExternalDirs(mInitialApplication, packageName);
             installProviders(mInitialApplication, bindData.processName, bindData.providers);
 
@@ -1344,12 +1346,13 @@ public class BActivityThread extends IBActivityThread.Stub {
         return mBoundApplication.info;
     }
 
-    public static void installProvider(Object mainThread, Context context, ProviderInfo providerInfo, Object holder) throws Throwable {
+    public static Object installProvider(Object mainThread, Context context, ProviderInfo providerInfo, Object holder) throws Throwable {
         Method installProvider = Reflector.findMethodByFirstName(mainThread.getClass(), "installProvider");
         if (installProvider != null) {
             installProvider.setAccessible(true);
-            installProvider.invoke(mainThread, context, holder, providerInfo, false, true, true);
+            return installProvider.invoke(mainThread, context, holder, providerInfo, false, true, true);
         }
+        return null;
     }
 
 
@@ -1381,14 +1384,71 @@ public class BActivityThread extends IBActivityThread.Stub {
         if (!isInit()) {
             bindApplication(BActivityThread.getAppConfig().packageName, BActivityThread.getAppConfig().processName);
         }
-        String[] split = providerInfo.authority.split(";");
-        for (String auth : split) {
-            ContentProviderClient contentProviderClient = BlackBoxCore.getContext()
-                    .getContentResolver().acquireContentProviderClient(auth);
-            IInterface iInterface = BRContentProviderClient.get(contentProviderClient).mContentProvider();
-            if (iInterface == null)
-                continue;
-            return iInterface.asBinder();
+
+        IBinder providerBinder = findInstalledProvider(providerInfo.authority);
+        if (providerBinder != null) {
+            return providerBinder;
+        }
+
+        // Providers in a virtual app process are already attached to this
+        // ActivityThread. Resolving them again through the host Context loops
+        // back through getContentProvider and can return null for same-process
+        // Google providers such as GSF's gservices provider.
+        if (mInitialApplication != null && mBoundApplication != null
+                && (providerInfo.multiprocess
+                || providerInfo.processName.equals(mBoundApplication.processName))) {
+            long originalIdentity = Binder.clearCallingIdentity();
+            try {
+                Object holder = installProvider(
+                        BlackBoxCore.mainThread(), mInitialApplication, providerInfo, null);
+                if (holder != null) {
+                    IInterface provider = BRContentProviderHolderOreo.get(holder).provider();
+                    if (provider != null) {
+                        return provider.asBinder();
+                    }
+                }
+                providerBinder = findInstalledProvider(providerInfo.authority);
+                if (providerBinder != null) {
+                    return providerBinder;
+                }
+            } catch (Throwable error) {
+                Slog.e(TAG, "Could not install virtual content provider "
+                        + providerInfo.authority + " in " + mBoundApplication.processName, error);
+            } finally {
+                Binder.restoreCallingIdentity(originalIdentity);
+            }
+        }
+        return null;
+    }
+
+    private IBinder findInstalledProvider(String authorityList) {
+        if (authorityList == null || authorityList.isEmpty()) {
+            return null;
+        }
+        try {
+            Map<?, ?> providerMap = BRActivityThread.get(BlackBoxCore.mainThread()).mProviderMap();
+            if (providerMap == null || providerMap.isEmpty()) {
+                return null;
+            }
+            for (Object record : providerMap.values()) {
+                if (record == null) {
+                    continue;
+                }
+                String[] authorities = BRActivityThreadProviderClientRecordP.get(record).mNames();
+                IInterface provider = BRActivityThreadProviderClientRecordP.get(record).mProvider();
+                if (authorities == null || provider == null) {
+                    continue;
+                }
+                for (String authority : authorityList.split(";")) {
+                    for (String installedAuthority : authorities) {
+                        if (authority.equals(installedAuthority)) {
+                            return provider.asBinder();
+                        }
+                    }
+                }
+            }
+        } catch (Throwable error) {
+            Slog.w(TAG, "Could not inspect installed virtual content providers", error);
         }
         return null;
     }

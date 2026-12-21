@@ -220,8 +220,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         List<Account> accounts = new ArrayList<>();
         synchronized (userAccounts.lock) {
             for (BAccount account : userAccounts.accounts) {
-                Integer visibility = account.visibility.get(packageName);
-                if (visibility != null && visibility == AccountManager.VISIBILITY_VISIBLE) {
+                int visibility = resolveAccountVisibility(account.account,
+                        packageName, userAccounts);
+                if (isVisibleAccountVisibility(visibility)) {
                     accounts.add(account.account);
                 }
             }
@@ -236,9 +237,10 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         List<Account> accounts = new ArrayList<>();
         synchronized (userAccounts.lock) {
             for (BAccount account : userAccounts.accounts) {
-                if (account.account.type.equals(type)) {
-                    Integer visibility = account.visibility.get(packageName);
-                    if (visibility != null && visibility == AccountManager.VISIBILITY_VISIBLE) {
+                if (type == null || account.account.type.equals(type)) {
+                    int visibility = resolveAccountVisibility(account.account,
+                            packageName, userAccounts);
+                    if (isVisibleAccountVisibility(visibility)) {
                         accounts.add(account.account);
                     }
                 }
@@ -253,7 +255,9 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         List<Account> accounts = new ArrayList<>();
         synchronized (userAccounts.lock) {
             for (BAccount account : userAccounts.accounts) {
-                if (account.account.type.equals(accountType)) {
+                // AccountManager callers use a null type to request every account.
+                // The virtual picker relies on this to show a newly added Google account.
+                if (accountType == null || account.account.type.equals(accountType)) {
                     accounts.add(account.account);
                 }
             }
@@ -1085,7 +1089,35 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         if (AccountManager.VISIBILITY_UNDEFINED != visibility) {
             return visibility;
         }
+        if (isDefaultVisibleGoogleAccountPackage(account, packageName, accounts.userId)) {
+            return AccountManager.VISIBILITY_VISIBLE;
+        }
         return AccountManager.VISIBILITY_NOT_VISIBLE;
+    }
+
+    private static boolean isVisibleAccountVisibility(int visibility) {
+        return visibility == AccountManager.VISIBILITY_VISIBLE
+                || visibility == AccountManager.VISIBILITY_USER_MANAGED_VISIBLE;
+    }
+
+    /**
+     * Keep Google accounts without a per-package visibility entry available to the
+     * virtual Google apps that consume them, while preserving explicit decisions above.
+     */
+    private boolean isDefaultVisibleGoogleAccountPackage(Account account, String packageName,
+                                                         int userId) {
+        if (account == null || !"com.google".equals(account.type)
+                || packageName == null || !isGoogleAccountClient(packageName)) {
+            return false;
+        }
+        return mPms.getPackageInfo(packageName, 0, userId) != null;
+    }
+
+    private static boolean isGoogleAccountClient(String packageName) {
+        return "com.google.android.gms".equals(packageName)
+                || "com.google.android.gsf".equals(packageName)
+                || "com.android.vending".equals(packageName)
+                || "com.google.android.youtube".equals(packageName);
     }
 
     
