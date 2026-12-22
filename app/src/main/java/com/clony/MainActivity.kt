@@ -119,6 +119,7 @@ import top.niunaijun.blackbox.core.CloneDeviceModelStore
 import top.niunaijun.blackbox.core.CloneHardwareIdentityStore
 import top.niunaijun.blackbox.core.CloneFingerprintStore
 import top.niunaijun.blackbox.core.CloneNetworkIdentityStore
+import top.niunaijun.blackbox.core.GmsCore
 import top.niunaijun.blackbox.core.network.CloneProxyConfig
 import top.niunaijun.blackbox.core.network.CloneProxyStore
 import top.niunaijun.blackbox.fake.service.VirtualDeviceIdentity
@@ -772,6 +773,12 @@ class MainActivity : ComponentActivity() {
     private fun deleteClone(tile: AppTile) {
         val userId = tile.virtualUserId ?: return
         if (busyPackageState.value != null) return
+        if (userId == GmsCore.GOOGLE_RUNTIME_USER_ID &&
+            GmsCore.usesSharedRuntimeData(tile.packageName)
+        ) {
+            showError("Google sign-in services are shared across copies and can't be deleted here.", null)
+            return
+        }
         val label = tile.displayName
         Log.i(TRACE_TAG, "clone_delete stage=begin package=${tile.packageName} userId=$userId label=$label")
         showProgress(tile.packageName, "Deleting $label and its app data…")
@@ -795,7 +802,7 @@ class MainActivity : ComponentActivity() {
                     val otherPackagesRemain = appsState.value.any {
                         it.isCloned && it.virtualUserId == userId && it.packageName != tile.packageName
                     }
-                    if (otherPackagesRemain) {
+                    if (otherPackagesRemain || userId == GmsCore.GOOGLE_RUNTIME_USER_ID) {
                         Log.i(TRACE_TAG, "clone_delete stage=uninstall_package_begin package=${tile.packageName} userId=$userId")
                         runtime.uninstallPackageAsUser(tile.packageName, userId)
                         Log.i(TRACE_TAG, "clone_delete stage=uninstall_package_complete package=${tile.packageName} userId=$userId")

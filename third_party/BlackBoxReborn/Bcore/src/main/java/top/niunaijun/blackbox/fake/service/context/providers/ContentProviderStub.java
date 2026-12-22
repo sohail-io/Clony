@@ -196,8 +196,9 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
             return false;
         }
         String message = error.getMessage();
+        String hostPackage = BlackBoxCore.getHostPkg();
         boolean knownCloneCaller = message != null
-                && (message.contains("Called by: com.clony")
+                && ((hostPackage != null && message.contains("Called by: " + hostPackage))
                 || message.contains("Called by: com.facebook.katana"));
         return message != null
                 && message.contains("Component access not allowed")

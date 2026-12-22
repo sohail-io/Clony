@@ -185,7 +185,31 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             resolved.serviceInfo = virtual;
             discovered.add(resolved);
         }
+        if (discovered.isEmpty()
+                && GmsCore.GMS_PKG.equals(intent.getPackage())
+                && isGoogleDynamicServiceAction(intent.getAction())) {
+            // GMS uses dynamically dispatched API actions that are not all
+            // published as manifest intent filters (for example
+            // com.google.android.gms.gservices.START). Bind those actions to
+            // the virtual broker component, keeping the original action so
+            // GMS can dispatch it inside this virtual user.
+            ServiceInfo virtualBroker = getServiceInfo(new ComponentName(
+                    GmsCore.GMS_PKG, GmsCore.GMS_PKG + ".chimera.GmsApiService"), flags, userId);
+            if (virtualBroker != null) {
+                ResolveInfo broker = new ResolveInfo();
+                broker.serviceInfo = virtualBroker;
+                discovered.add(broker);
+                Slog.i(TAG, "Resolved virtual GMS broker for implicit action="
+                        + intent.getAction() + " userId=" + userId);
+            }
+        }
         return discovered;
+    }
+
+    private static boolean isGoogleDynamicServiceAction(String action) {
+        return action != null
+                && action.startsWith("com.google.android.gms.")
+                && action.endsWith(".START");
     }
 
     @Override

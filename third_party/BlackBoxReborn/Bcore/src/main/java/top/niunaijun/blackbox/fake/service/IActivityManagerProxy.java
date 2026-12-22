@@ -132,12 +132,19 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 }
 
                 String authority = (String) auth;
-                boolean googleProviderAuthority = authority.contains("com.google.android.gms")
+                String providerAuthority = resolveGoogleProviderAuthority(authority);
+                if (!providerAuthority.equals(authority)) {
+                    args[authIndex] = providerAuthority;
+                    Slog.i(TAG, "Mapped legacy Google provider authority=" + authority
+                            + " to=" + providerAuthority);
+                }
+                boolean googleProviderAuthority = providerAuthority.contains("com.google.android.gms")
                         || authority.contains("com.android.vending")
-                        || authority.contains("com.google.android.gsf");
+                        || authority.contains("com.google.android.gsf")
+                        || "com.google.settings".equals(authority);
                 ProviderInfo virtualGoogleProvider = googleProviderAuthority
                         ? BlackBoxCore.getBPackageManager().resolveContentProvider(
-                                authority, GET_META_DATA, BActivityThread.getUserId())
+                                providerAuthority, GET_META_DATA, BActivityThread.getUserId())
                         : null;
                 if (googleProviderAuthority && virtualGoogleProvider == null) {
                     // Some GMS authorities are omitted from the virtual authority
@@ -155,7 +162,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                                 BActivityThread.getUserId());
                         if (packageInfo == null || packageInfo.providers == null) continue;
                         for (ProviderInfo provider : packageInfo.providers) {
-                            if (!containsAuthority(provider.authority, authority)) continue;
+                            if (!containsAuthority(provider.authority, providerAuthority)) continue;
                             ProviderInfo componentInfo = BlackBoxCore.getBPackageManager().getProviderInfo(
                                     new ComponentName(packageName, provider.name), GET_META_DATA,
                                     BActivityThread.getUserId());
@@ -206,9 +213,25 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     ProviderInfo providerInfo = virtualGoogleProvider != null
                             ? virtualGoogleProvider
                             : BlackBoxCore.getBPackageManager().resolveContentProvider(
-                                    authority, GET_META_DATA, BActivityThread.getUserId());
+                                    providerAuthority, GET_META_DATA, BActivityThread.getUserId());
                     if (providerInfo == null) {
                         return null;
+                    }
+
+                    if (BActivityThread.isProviderBeingInstalled(providerInfo)) {
+                        // A Google provider can query its own authority from onCreate().
+                        // Its virtual binder is not published yet, so installing it again
+                        // here recursively re-enters onCreate() until the process fails.
+                        // Use the device provider for this startup-time self-query.
+                        int userIndex = getUserIndex();
+                        if (userIndex >= 0 && userIndex < args.length) {
+                            args[userIndex] = BlackBoxCore.getHostUserId();
+                        }
+                        Slog.i(TAG, "Using host provider for startup self-query authority="
+                                + authority + " package=" + providerInfo.packageName);
+                        content = method.invoke(who, args);
+                        ContentProviderDelegate.update(content, authority);
+                        return content;
                     }
 
                     if (googleProviderAuthority) {
@@ -269,6 +292,29 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 if (authority.equals(candidate)) return true;
             }
             return false;
+        }
+
+        /** Maps pre-privacy GSF aliases to the actual provider authorities in newer GSF APKs. */
+        private static String resolveGoogleProviderAuthority(String authority) {
+            String providerClassSuffix;
+            if ("com.google.settings".equals(authority)) {
+                providerClassSuffix = ".settings.GoogleSettingsProvider";
+            } else if ("com.google.android.gsf.gservices".equals(authority)) {
+                providerClassSuffix = ".gservices.GservicesProvider";
+            } else {
+                return authority;
+            }
+
+            PackageInfo packageInfo = BlackBoxCore.getBPackageManager().getPackageInfo(
+                    "com.google.android.gsf", PackageManager.GET_PROVIDERS | GET_META_DATA,
+                    BActivityThread.getUserId());
+            if (packageInfo == null || packageInfo.providers == null) return authority;
+            for (ProviderInfo provider : packageInfo.providers) {
+                if (provider.name == null || !provider.name.endsWith(providerClassSuffix)
+                        || provider.authority == null || provider.authority.isEmpty()) continue;
+                return provider.authority.split(";")[0];
+            }
+            return authority;
         }
 
         protected int getAuthIndex() {
@@ -460,6 +506,17 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 && BlackBoxCore.get().isInstalled(requestedPackage, userId);
         try {
             ResolveInfo resolved = BlackBoxCore.getBPackageManager().resolveService(intent, 0, resolvedType, userId);
+            if (resolved == null && virtualGoogle && isGoogleDynamicServiceAction(intent.getAction())) {
+                // Some GMS broker actions carry a hidden/implicit component that
+                // the guest package index cannot resolve. Re-resolve the original
+                // action against the virtual GMS package so the package service
+                // can map it to its installed virtual GmsApiService component.
+                Intent brokerIntent = new Intent(intent);
+                brokerIntent.setComponent(null);
+                brokerIntent.setPackage("com.google.android.gms");
+                resolved = BlackBoxCore.getBPackageManager().resolveService(
+                        brokerIntent, 0, resolvedType, userId);
+            }
             if (resolved == null && virtualGoogle) {
                 throw new IllegalStateException("Virtual Google service could not be resolved");
             }
@@ -515,6 +572,12 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             // Replaying the original bind here would escape to host Google services.
             return 0;
         }
+    }
+
+    private static boolean isGoogleDynamicServiceAction(String action) {
+        return action != null
+                && action.startsWith("com.google.android.gms.")
+                && action.endsWith(".START");
     }
 
     private static int getFlagsIndex(Object[] args) {

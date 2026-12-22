@@ -11,6 +11,8 @@ public final class FrameworkServiceCache {
     private static final String CONNECTIVITY_MANAGER_INTERFACE = "android.net.IConnectivityManager";
     private static final String SAFETY_CENTER_MANAGER_INTERFACE =
             "android.safetycenter.ISafetyCenterManager";
+    private static final String GRAMMATICAL_INFLECTION_MANAGER_INTERFACE =
+            "android.app.IGrammaticalInflectionManager";
 
     private FrameworkServiceCache() { }
 
@@ -50,7 +52,8 @@ public final class FrameworkServiceCache {
         return ROLE_MANAGER_INTERFACE.equals(interfaceName)
                 || LOCALE_MANAGER_INTERFACE.equals(interfaceName)
                 || CONNECTIVITY_MANAGER_INTERFACE.equals(interfaceName)
-                || SAFETY_CENTER_MANAGER_INTERFACE.equals(interfaceName);
+                || SAFETY_CENTER_MANAGER_INTERFACE.equals(interfaceName)
+                || GRAMMATICAL_INFLECTION_MANAGER_INTERFACE.equals(interfaceName);
     }
 
     private static Field field(Object manager, String interfaceName) throws NoSuchFieldException {

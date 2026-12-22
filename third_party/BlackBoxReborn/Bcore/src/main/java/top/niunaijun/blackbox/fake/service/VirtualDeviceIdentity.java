@@ -1,6 +1,10 @@
 package top.niunaijun.blackbox.fake.service;
 
 import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.os.Build;
 import android.util.AtomicFile;
 
 import java.io.BufferedReader;
@@ -18,10 +22,12 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.Arrays;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
+import top.niunaijun.blackbox.core.GmsCore;
 import top.niunaijun.blackbox.utils.Slog;
 
 /**
@@ -52,7 +58,8 @@ public final class VirtualDeviceIdentity {
     }
 
     public static String getAndroidId(Context context, String packageName, int userId) {
-        return getOrCreateAndroidId(context, packageName, userId, false, true);
+        return getOrCreateAndroidId(context, packageName,
+                identityUserId(packageName, userId), false, true);
     }
 
     /** Returns a stable clone-scoped serial number, unless Build Props supplies one. */
@@ -63,7 +70,15 @@ public final class VirtualDeviceIdentity {
 
     /** Creates a fresh random Android ID at clone creation, replacing any stale value. */
     public static String createAndroidId(Context context, String packageName, int userId) {
+        if (GmsCore.usesSharedRuntimeData(packageName)) {
+            return getAndroidId(context, packageName, GmsCore.GOOGLE_RUNTIME_USER_ID);
+        }
         return getOrCreateAndroidId(context, packageName, userId, true, false);
+    }
+
+    private static int identityUserId(String packageName, int userId) {
+        return GmsCore.usesSharedRuntimeData(packageName)
+                ? GmsCore.GOOGLE_RUNTIME_USER_ID : userId;
     }
 
     private static String getOrCreateAndroidId(
@@ -72,13 +87,14 @@ public final class VirtualDeviceIdentity {
         if (context == null || packageName == null || packageName.isEmpty() || userId < 0) {
             return null;
         }
-        String cloneKey = packageName + ":" + userId;
+        String identityScope = androidIdIdentityScope(context, packageName);
+        String cloneKey = identityScope + ":" + userId;
         synchronized (ANDROID_ID_LOCK) {
             String cached = sAndroidIds.get(cloneKey);
             if (!forceRandom && cached != null) return cached;
             if (forceRandom) sAndroidIds.remove(cloneKey);
             String generatedOrStored = readOrCreateAndroidId(
-                    context, packageName, userId, forceRandom, preserveLegacyValue);
+                    context, packageName, identityScope, userId, forceRandom, preserveLegacyValue);
             if (generatedOrStored != null) sAndroidIds.put(cloneKey, generatedOrStored);
             return generatedOrStored;
         }
@@ -89,18 +105,27 @@ public final class VirtualDeviceIdentity {
         if (context == null || packageName == null || packageName.isEmpty() || userId < 0) {
             return false;
         }
-        String cloneKey = packageName + ":" + userId;
+        if (GmsCore.usesSharedRuntimeData(packageName)
+                && userId != GmsCore.GOOGLE_RUNTIME_USER_ID) {
+            return true;
+        }
+        userId = identityUserId(packageName, userId);
+        String identityScope = androidIdIdentityScope(context, packageName);
+        String cloneKey = identityScope + ":" + userId;
         synchronized (ANDROID_ID_LOCK) {
             sAndroidIds.remove(cloneKey);
             try {
                 File directory = context.getNoBackupFilesDir();
                 if (directory == null || !directory.exists()) return true;
                 File lockPath = new File(directory, ANDROID_ID_LOCK_FILE_NAME);
-                File androidIdPath = androidIdFile(directory, packageName, userId);
+                File androidIdPath = androidIdFile(directory, identityScope, userId);
                 try (RandomAccessFile lockFile = new RandomAccessFile(lockPath, "rw")) {
                     FileChannel channel = lockFile.getChannel();
                     try (FileLock ignored = channel.lock()) {
                         new AtomicFile(androidIdPath).delete();
+                        // Remove the pre-signer-scoped value for this package too, so a
+                        // deleted virtual user cannot restore it on a later lookup.
+                        new AtomicFile(androidIdFile(directory, packageName, userId)).delete();
                     }
                 }
                 return true;
@@ -114,7 +139,7 @@ public final class VirtualDeviceIdentity {
     }
 
     private static String readOrCreateAndroidId(
-            Context context, String packageName, int userId,
+            Context context, String packageName, String identityScope, int userId,
             boolean forceRandom, boolean preserveLegacyValue) {
         try {
             File directory = context.getNoBackupFilesDir();
@@ -124,7 +149,7 @@ public final class VirtualDeviceIdentity {
             }
 
             File lockPath = new File(directory, ANDROID_ID_LOCK_FILE_NAME);
-            File androidIdPath = androidIdFile(directory, packageName, userId);
+            File androidIdPath = androidIdFile(directory, identityScope, userId);
             try (RandomAccessFile lockFile = new RandomAccessFile(lockPath, "rw")) {
                 FileChannel channel = lockFile.getChannel();
                 try (FileLock ignored = channel.lock()) {
@@ -132,6 +157,17 @@ public final class VirtualDeviceIdentity {
                     if (!forceRandom) {
                         String existing = readAndroidId(atomicFile);
                         if (isAndroidId(existing)) return existing;
+
+                        // Preserve IDs written by older builds. When packages share a
+                        // signer, the first existing package ID becomes their common ID.
+                        File legacyPath = androidIdFile(directory, packageName, userId);
+                        if (!legacyPath.equals(androidIdPath)) {
+                            String legacy = readAndroidId(new AtomicFile(legacyPath));
+                            if (isAndroidId(legacy)) {
+                                writeAndroidId(atomicFile, legacy);
+                                return legacy;
+                            }
+                        }
                     }
 
                     String generated = null;
@@ -146,14 +182,7 @@ public final class VirtualDeviceIdentity {
                         new SecureRandom().nextBytes(randomBytes);
                         generated = toHex(randomBytes, randomBytes.length);
                     }
-                    FileOutputStream output = atomicFile.startWrite();
-                    try {
-                        output.write(generated.getBytes(StandardCharsets.US_ASCII));
-                        atomicFile.finishWrite(output);
-                    } catch (IOException error) {
-                        atomicFile.failWrite(output);
-                        throw error;
-                    }
+                    writeAndroidId(atomicFile, generated);
                     return generated;
                 }
             }
@@ -162,6 +191,62 @@ public final class VirtualDeviceIdentity {
             Slog.w(TAG, "Could not create a clone Android ID: "
                     + error.getClass().getSimpleName());
             return null;
+        }
+    }
+
+    /**
+     * Android IDs are scoped to the signing identity and Android user, not the
+     * package name. The virtual user ID keeps each clone isolated; using the
+     * signer lets GMS, GSF, and sibling Google apps agree on that clone identity.
+     */
+    private static String androidIdIdentityScope(Context context, String packageName) {
+        try {
+            PackageManager packageManager = context.getPackageManager();
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+            PackageInfo packageInfo = packageManager.getPackageInfo(packageName, flags);
+            Signature[] signers;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    && packageInfo.signingInfo != null) {
+                signers = packageInfo.signingInfo.getApkContentsSigners();
+                if (signers == null || signers.length == 0) {
+                    signers = packageInfo.signingInfo.getSigningCertificateHistory();
+                }
+            } else {
+                signers = packageInfo.signatures;
+            }
+            if (signers == null || signers.length == 0) {
+                return "package:" + packageName;
+            }
+
+            String[] fingerprints = new String[signers.length];
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            for (int index = 0; index < signers.length; index++) {
+                fingerprints[index] = toHex(digest.digest(signers[index].toByteArray()), 32);
+            }
+            Arrays.sort(fingerprints);
+            digest.reset();
+            for (String fingerprint : fingerprints) {
+                digest.update(fingerprint.getBytes(StandardCharsets.US_ASCII));
+                digest.update((byte) 0);
+            }
+            return "signer:" + toHex(digest.digest(), 32);
+        } catch (PackageManager.NameNotFoundException | GeneralSecurityException
+                | RuntimeException error) {
+            Slog.w(TAG, "Could not read Android ID signing scope for " + packageName
+                    + "; keeping package scope");
+            return "package:" + packageName;
+        }
+    }
+
+    private static void writeAndroidId(AtomicFile atomicFile, String androidId) throws IOException {
+        FileOutputStream output = atomicFile.startWrite();
+        try {
+            output.write(androidId.getBytes(StandardCharsets.US_ASCII));
+            atomicFile.finishWrite(output);
+        } catch (IOException error) {
+            atomicFile.failWrite(output);
+            throw error;
         }
     }
 

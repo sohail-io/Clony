@@ -191,7 +191,7 @@ static jint readNativeInt(JNIEnv *env, jclass, jlong address) {
 // Whitelist the framework service caches this JNI helper can read or update.
 enum class FrameworkServiceKind {
     Permission, Vibrator, RoleManager, ConnectivityManager, Fragments, Credential, Locale,
-    SafetyCenter
+    SafetyCenter, GrammaticalInflection
 };
 
 struct FrameworkServiceAccess {
@@ -257,6 +257,12 @@ static void accessFrameworkService(JNIEnv *env, FrameworkServiceAccess *request)
             ownerName = "android/safetycenter/SafetyCenterManager";
             interfaceName = "android/safetycenter/ISafetyCenterManager";
             signature = "Landroid/safetycenter/ISafetyCenterManager;";
+            fieldName = "mService";
+            break;
+        case FrameworkServiceKind::GrammaticalInflection:
+            ownerName = "android/app/GrammaticalInflectionManager";
+            interfaceName = "android/app/IGrammaticalInflectionManager";
+            signature = "Landroid/app/IGrammaticalInflectionManager;";
             fieldName = "mService";
             break;
         default:
@@ -330,9 +336,12 @@ static jobject frameworkServiceAccess(JNIEnv *env, jobject manager, jstring inte
     const bool fragments = std::strcmp(name, "android.app.FragmentController") == 0;
     const bool credential = std::strcmp(name, "android.credentials.ICredentialManager") == 0;
     const bool safetyCenter = std::strcmp(name, "android.safetycenter.ISafetyCenterManager") == 0;
+    const bool grammaticalInflection =
+            std::strcmp(name, "android.app.IGrammaticalInflectionManager") == 0;
     env->ReleaseStringUTFChars(interfaceName, name);
     if ((!permission && !vibrator && !roleManager && !connectivityManager
-            && !fragments && !credential && !locale && !safetyCenter)
+            && !fragments && !credential && !locale && !safetyCenter
+            && !grammaticalInflection)
             || (fragments && write)) return nullptr;
     const FrameworkServiceKind kind = permission ? FrameworkServiceKind::Permission
             : vibrator ? FrameworkServiceKind::Vibrator
@@ -340,7 +349,9 @@ static jobject frameworkServiceAccess(JNIEnv *env, jobject manager, jstring inte
             : connectivityManager ? FrameworkServiceKind::ConnectivityManager
             : fragments ? FrameworkServiceKind::Fragments
             : credential ? FrameworkServiceKind::Credential
-            : locale ? FrameworkServiceKind::Locale : FrameworkServiceKind::SafetyCenter;
+            : locale ? FrameworkServiceKind::Locale
+            : safetyCenter ? FrameworkServiceKind::SafetyCenter
+            : FrameworkServiceKind::GrammaticalInflection;
 
     // The build disables C++ exceptions. pthread reports creation failure as an
     // error code, unlike std::thread's throwing constructor in this configuration.

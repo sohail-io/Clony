@@ -5,8 +5,8 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CloneLaunchCompatibilityTest {
-    @Test fun officialGmailCopyIsBlockedBeforeLaunch() {
-        assertNotNull(cloneLaunchBlockMessage("com.google.android.gm"))
+    @Test fun officialGmailCopyIsNotBlockedBeforeLaunch() {
+        assertNull(cloneLaunchBlockMessage("com.google.android.gm"))
     }
 
     @Test fun outlookCopyIsBlockedBeforeLaunch() {

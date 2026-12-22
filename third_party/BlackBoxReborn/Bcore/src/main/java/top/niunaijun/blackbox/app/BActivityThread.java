@@ -40,8 +40,10 @@ import java.security.Security;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import black.android.app.ActivityThreadAppBindDataContext;
 import black.android.app.BRActivity;
@@ -115,6 +117,7 @@ public class BActivityThread extends IBActivityThread.Stub {
     private final List<ProviderInfo> mProviders = new ArrayList<>();
     private final Handler mH = BlackBoxCore.get().getHandler();
     private static final Object mConfigLock = new Object();
+    private static final ThreadLocal<Set<String>> sProvidersBeingInstalled = new ThreadLocal<>();
 
     public static boolean isThreadInit() {
         return sBActivityThread != null;
@@ -302,14 +305,17 @@ public class BActivityThread extends IBActivityThread.Stub {
                     && !"com.zhiliaoapp.musically".equals(appConfig.packageName)
                     && !"com.ss.android.ugc.trill".equals(appConfig.packageName)
                     && !"com.android.chrome".equals(appConfig.packageName);
+            boolean isInstagramOnAndroid15OrLater = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
+                    && "com.instagram.android".equals(appConfig.packageName);
             boolean isInstagramOnAndroid16 = Build.VERSION.SDK_INT >= 36
                     && "com.instagram.android".equals(appConfig.packageName);
-            // Android 16's Conscrypt uses RAND_need_entropy during Instagram startup.
-            // The process-wide UDP libc hooks destabilize that initialization, so use
-            // SOCKS TCP (Instagram's TCP fallback) while preserving connect/socket proxying.
-            if (isInstagramOnAndroid16) {
+            // The bundled ARM64 inline hooks corrupt Instagram's UDP syscall stubs on
+            // Android 15. Use its SOCKS TCP fallback; remote DNS remains enabled on API 35.
+            if (isInstagramOnAndroid15OrLater) {
                 relayUdp = false;
             }
+            // Android 16's Conscrypt uses RAND_need_entropy during Instagram startup.
+            // Disable native DNS hooks there while keeping TCP connections proxied.
             boolean remoteDnsEnabled = !isInstagramOnAndroid16;
             boolean deferProxyHookInstall = Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM
                     && ("com.instagram.android".equals(appConfig.packageName)
@@ -498,7 +504,12 @@ public class BActivityThread extends IBActivityThread.Stub {
                 ready.open();
             }
         });
-        if (!ready.block(10000)) {
+        // GSF's first virtual provider attach can take longer while it loads
+        // Google Services Framework on newer Android builds. Timing out after
+        // 10 seconds leaves account check-in without the provider, even though
+        // GSF finishes startup shortly afterward.
+        long startupTimeoutMs = "com.google.android.gsf".equals(packageName) ? 30000L : 10000L;
+        if (!ready.block(startupTimeoutMs)) {
             expired.set(true);
             throw new IllegalStateException("Virtual application startup timed out: " + packageName);
         }
@@ -1392,11 +1403,36 @@ public class BActivityThread extends IBActivityThread.Stub {
 
     public static Object installProvider(Object mainThread, Context context, ProviderInfo providerInfo, Object holder) throws Throwable {
         Method installProvider = Reflector.findMethodByFirstName(mainThread.getClass(), "installProvider");
-        if (installProvider != null) {
+        if (installProvider == null) {
+            return null;
+        }
+
+        String providerKey = providerKey(providerInfo);
+        Set<String> installing = sProvidersBeingInstalled.get();
+        if (installing == null) {
+            installing = new HashSet<>();
+            sProvidersBeingInstalled.set(installing);
+        }
+        boolean firstInstallOnThread = installing.add(providerKey);
+        try {
             installProvider.setAccessible(true);
             return installProvider.invoke(mainThread, context, holder, providerInfo, false, true, true);
+        } finally {
+            if (firstInstallOnThread) {
+                installing.remove(providerKey);
+                if (installing.isEmpty()) sProvidersBeingInstalled.remove();
+            }
         }
-        return null;
+    }
+
+    public static boolean isProviderBeingInstalled(ProviderInfo providerInfo) {
+        Set<String> installing = sProvidersBeingInstalled.get();
+        return providerInfo != null && installing != null && installing.contains(providerKey(providerInfo));
+    }
+
+    private static String providerKey(ProviderInfo providerInfo) {
+        if (providerInfo == null) return "<unknown-provider>";
+        return String.valueOf(providerInfo.packageName) + "/" + String.valueOf(providerInfo.name);
     }
 
 
@@ -1427,6 +1463,12 @@ public class BActivityThread extends IBActivityThread.Stub {
     public IBinder acquireContentProviderClient(ProviderInfo providerInfo) throws RemoteException {
         if (!isInit()) {
             bindApplication(BActivityThread.getAppConfig().packageName, BActivityThread.getAppConfig().processName);
+        }
+
+        if (isProviderBeingInstalled(providerInfo)) {
+            Slog.d(TAG, "Skipping recursive acquisition while virtual provider initializes: "
+                    + providerInfo.authority);
+            return null;
         }
 
         IBinder providerBinder = findInstalledProvider(providerInfo.authority);

@@ -26,6 +26,7 @@ import black.android.content.pm.BRPackageParserSigningDetails;
 import black.android.content.pm.BRSigningInfo;
 import black.android.content.res.BRAssetManager;
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.core.GmsCore;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.entity.pm.InstallOption;
@@ -298,7 +299,9 @@ public class PackageManagerCompat {
         if ((flags & PackageManager.GET_META_DATA) != 0) {
             ai.metaData = p.mAppMetaData;
         }
-        ai.dataDir = BEnvironment.getDataDir(ai.packageName, userId).getAbsolutePath();
+        int dataUserId = GmsCore.usesSharedRuntimeData(ai.packageName)
+                ? GmsCore.GOOGLE_RUNTIME_USER_ID : userId;
+        ai.dataDir = BEnvironment.getDataDir(ai.packageName, dataUserId).getAbsolutePath();
         if (!p.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
             ai.nativeLibraryDir = BEnvironment.getAppLibDir(ai.packageName).getAbsolutePath();
         }
@@ -317,7 +320,7 @@ public class PackageManagerCompat {
             BRApplicationInfoL.get(ai)._set_scanSourceDir(BRApplicationInfoL.get(baseApplication).scanSourceDir());
         }
         if (BuildCompat.isN()) {
-            ai.deviceProtectedDataDir = BEnvironment.getDeDataDir(p.packageName, userId).getAbsolutePath();
+            ai.deviceProtectedDataDir = BEnvironment.getDeDataDir(p.packageName, dataUserId).getAbsolutePath();
 
             if (BRApplicationInfoN.get(ai)._check_deviceEncryptedDataDir() != null) {
                 BRApplicationInfoN.get(ai)._set_deviceEncryptedDataDir(ai.deviceProtectedDataDir);

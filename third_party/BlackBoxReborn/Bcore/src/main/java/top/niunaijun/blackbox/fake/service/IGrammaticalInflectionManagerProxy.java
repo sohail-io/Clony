@@ -3,6 +3,7 @@ package top.niunaijun.blackbox.fake.service;
 import android.content.Context;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 
 import black.android.app.BRIGrammaticalInflectionManagerStub;
 import black.android.os.BRServiceManager;
@@ -43,19 +44,39 @@ public final class IGrammaticalInflectionManagerProxy extends BinderInvocationSt
 
     /** Installs the proxy into a manager object that Android cached before Binder replacement. */
     public static boolean installForContext(Context context) {
-        if (context == null || sServiceInterface == null) return false;
+        if (context == null) return false;
         Object manager = context.getSystemService(SERVICE_NAME);
-        if (manager == null) return false;
+        if (manager == null) {
+            Slog.w(TAG, "Grammatical inflection manager unavailable for context package="
+                    + context.getPackageName());
+            return false;
+        }
         try {
-            FrameworkServiceCache.set(manager, SERVICE_INTERFACE, sServiceInterface);
-            if (FrameworkServiceCache.get(manager, SERVICE_INTERFACE) == sServiceInterface) {
+            Object serviceInterface = sServiceInterface;
+            if (serviceInterface == null) {
+                Object baseService = FrameworkServiceCache.get(manager, SERVICE_INTERFACE);
+                if (baseService == null) {
+                    Slog.w(TAG, "Grammatical inflection Binder unavailable for context package="
+                            + context.getPackageName());
+                    return false;
+                }
+                Class<?> interfaceClass = Class.forName(SERVICE_INTERFACE);
+                serviceInterface = Proxy.newProxyInstance(interfaceClass.getClassLoader(),
+                        new Class<?>[]{interfaceClass},
+                        (proxy, method, args) -> invokeWithHostAttribution(baseService, method, args));
+                sServiceInterface = serviceInterface;
+                Slog.i(TAG, "Created context grammatical inflection proxy from cached Binder");
+            }
+            FrameworkServiceCache.set(manager, SERVICE_INTERFACE, serviceInterface);
+            if (FrameworkServiceCache.get(manager, SERVICE_INTERFACE) == serviceInterface) {
                 Slog.d(TAG, "Installed grammatical inflection proxy for context package="
                         + context.getPackageName());
                 return true;
             }
         } catch (ReflectiveOperationException | RuntimeException error) {
             Slog.w(TAG, "Could not install grammatical inflection context proxy: "
-                    + error.getClass().getSimpleName());
+                    + error.getClass().getSimpleName() + " manager=" + manager.getClass().getName()
+                    + " message=" + error.getMessage());
         }
         return false;
     }

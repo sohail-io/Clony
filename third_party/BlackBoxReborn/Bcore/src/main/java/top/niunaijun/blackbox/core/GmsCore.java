@@ -19,6 +19,8 @@ public class GmsCore {
     public static final String GMS_PKG = "com.google.android.gms";
     public static final String GSF_PKG = "com.google.android.gsf";
     public static final String VENDING_PKG = "com.android.vending";
+    /** Virtual user whose Google services state survives individual clone deletion. */
+    public static final int GOOGLE_RUNTIME_USER_ID = 1;
 
     static {
         GOOGLE_APP.add(VENDING_PKG);
@@ -43,6 +45,10 @@ public class GmsCore {
 
     public static boolean isGoogleService(String packageName) {
         return GOOGLE_SERVICE.contains(packageName);
+    }
+
+    public static boolean usesSharedRuntimeData(String packageName) {
+        return GMS_PKG.equals(packageName) || GSF_PKG.equals(packageName);
     }
 
     public static boolean isGoogleAppOrService(String str) {
@@ -102,6 +108,22 @@ public class GmsCore {
         Set<String> authServices = new HashSet<>();
         authServices.add(GMS_PKG);
         authServices.add(GSF_PKG);
+        // Android 15's Google account preflight waits for the device check-in
+        // and configuration services that the host runtime has at boot.
+        authServices.add("com.google.android.configupdater");
+        authServices.add("com.google.android.onetimeinitializer");
+        blackBoxCore.createUser(GOOGLE_RUNTIME_USER_ID);
+        Slog.i(TAG, "Preparing persistent virtual Google runtime for userId="
+                + GOOGLE_RUNTIME_USER_ID);
+        InstallResult runtimeResult = installPackages(authServices, GOOGLE_RUNTIME_USER_ID);
+        if (!runtimeResult.success) {
+            Slog.w(TAG, "Persistent virtual Google runtime preparation failed: "
+                    + runtimeResult.msg);
+            return runtimeResult;
+        }
+        if (userId == GOOGLE_RUNTIME_USER_ID) {
+            return runtimeResult;
+        }
         Slog.i(TAG, "Preparing virtual Google sign-in services for userId=" + userId);
         InstallResult result = installPackages(authServices, userId);
         Slog.i(TAG, "Virtual Google sign-in service preparation finished for userId=" + userId
