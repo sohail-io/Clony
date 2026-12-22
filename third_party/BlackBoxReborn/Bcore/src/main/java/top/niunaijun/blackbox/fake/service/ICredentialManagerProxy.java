@@ -4,10 +4,13 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.os.OutcomeReceiver;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Collection;
+import java.util.concurrent.Executor;
 
 import black.android.os.BRServiceManager;
 import top.niunaijun.blackbox.BlackBoxCore;
@@ -212,12 +215,21 @@ public final class ICredentialManagerProxy extends BinderInvocationStub {
                 deliverNoCredentialOverBinder((IBinder) callback);
                 return;
             }
+            if (callback == null) {
+                Slog.w(TAG, "Credential callback was null; no-credential result was not delivered");
+                return;
+            }
             try {
                 Method onError = callback.getClass().getMethod("onError", String.class, String.class);
                 onError.invoke(callback, NO_CREDENTIAL_TYPE,
                         "No credential providers are available for this request.");
             } catch (InvocationTargetException error) {
                 throw error.getCause();
+            } catch (NoSuchMethodException missingTransportMethod) {
+                if (!dispatchNoCredentialToOutcomeReceiver(callback)) {
+                    Slog.w(TAG, "Credential transport has no supported no-credential callback; "
+                            + "letting Facebook continue without passkey results");
+                }
             } catch (ReflectiveOperationException error) {
                 throw new IllegalStateException("Cannot return credential fallback to clone", error);
             }
@@ -241,6 +253,42 @@ public final class ICredentialManagerProxy extends BinderInvocationStub {
             } finally {
                 data.recycle();
             }
+        }
+
+        private static boolean dispatchNoCredentialToOutcomeReceiver(Object transport) {
+            try {
+                Object callback = readField(transport, "mCallback");
+                Object executor = readField(transport, "mExecutor");
+                if (!(callback instanceof OutcomeReceiver) || !(executor instanceof Executor)) {
+                    return false;
+                }
+                android.credentials.GetCredentialException noCredential =
+                        new android.credentials.GetCredentialException(NO_CREDENTIAL_TYPE,
+                                "No credential providers are available for this request.");
+                Executor callbackExecutor = (Executor) executor;
+                OutcomeReceiver receiver = (OutcomeReceiver) callback;
+                callbackExecutor.execute(() -> receiver.onError(noCredential));
+                Slog.i(TAG, "CredentialManager fallback delivered through OutcomeReceiver transport="
+                        + transport.getClass().getName());
+                return true;
+            } catch (Throwable fallbackError) {
+                Slog.d(TAG, "OutcomeReceiver fallback unavailable: "
+                        + fallbackError.getClass().getSimpleName());
+                return false;
+            }
+        }
+
+        private static Object readField(Object instance, String fieldName) throws ReflectiveOperationException {
+            for (Class<?> type = instance.getClass(); type != null; type = type.getSuperclass()) {
+                try {
+                    Field field = type.getDeclaredField(fieldName);
+                    field.setAccessible(true);
+                    return field.get(instance);
+                } catch (NoSuchFieldException ignored) {
+                    // Continue through transport superclasses.
+                }
+            }
+            throw new NoSuchFieldException(instance.getClass().getName() + "." + fieldName);
         }
     }
 }

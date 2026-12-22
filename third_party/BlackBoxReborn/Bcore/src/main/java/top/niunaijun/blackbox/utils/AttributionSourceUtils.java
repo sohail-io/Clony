@@ -1,5 +1,8 @@
 package top.niunaijun.blackbox.utils;
 
+import black.android.content.BRAttributionSource;
+import black.android.content.BRAttributionSourceState;
+import black.android.content.AttributionSourceStateContext;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.utils.Slog;
@@ -71,21 +74,40 @@ public class AttributionSourceUtils {
             
             
             String[] packageFieldNames = {"mPackageName", "packageName", "mSourcePackage", "sourcePackage"};
+            String sourcePackage = "com.facebook.katana".equals(BActivityThread.getAppPackageName())
+                    ? "com.facebook.katana" : BlackBoxCore.getHostPkg();
             
             for (String fieldName : packageFieldNames) {
                 try {
                     java.lang.reflect.Field packageField = attributionSourceClass.getDeclaredField(fieldName);
                     packageField.setAccessible(true);
-                    packageField.set(attributionSource, BlackBoxCore.getHostPkg());
+                    packageField.set(attributionSource, sourcePackage);
                     Slog.d(TAG, "Fixed AttributionSource package name via field: " + fieldName);
                     break;
                 } catch (NoSuchFieldException e) {
                     
                 }
             }
+            if ("com.facebook.katana".equals(BActivityThread.getAppPackageName())) {
+                setAttributionSourcePackageInChain(attributionSource, "com.facebook.katana", 0);
+            }
             
         } catch (Exception e) {
             Slog.w(TAG, "Error fixing AttributionSource UID: " + e.getMessage());
+        }
+    }
+
+    private static void setAttributionSourcePackageInChain(Object source, String packageName, int depth) {
+        if (source == null || depth > 4) return;
+        try {
+            Object state = BRAttributionSource.get(source).mAttributionSourceState();
+            if (state != null) {
+                AttributionSourceStateContext stateContext = BRAttributionSourceState.get(state);
+                stateContext._set_packageName(packageName);
+            }
+            setAttributionSourcePackageInChain(BRAttributionSource.get(source).getNext(), packageName, depth + 1);
+        } catch (Throwable error) {
+            Slog.w(TAG, "Could not set Facebook AttributionSource package: " + error.getMessage());
         }
     }
 

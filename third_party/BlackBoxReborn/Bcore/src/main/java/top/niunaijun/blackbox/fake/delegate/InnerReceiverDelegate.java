@@ -67,6 +67,7 @@ public class InnerReceiverDelegate extends IIntentReceiver.Stub {
             perIntent = intent;
         }
         perIntent = CloneHardwareIdentityHooks.virtualizeBatteryIntent(perIntent);
+        FacebookLogoutRecovery.onBroadcast(perIntent);
         IIntentReceiver iIntentReceiver = mIntentReceiver.get();
         if (iIntentReceiver != null) {
             BRIIntentReceiver.get(iIntentReceiver).performReceive(perIntent, resultCode, data, extras, ordered, sticky, sendingUser);

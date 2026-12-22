@@ -26,6 +26,12 @@ public interface LoadedApk {
     Application mApplication();
 
     @BField
+    AppComponentFactory mAppComponentFactory();
+
+    @top.niunaijun.blackreflection.annotation.BFieldSetNotProcess
+    void _set_mAppComponentFactory(AppComponentFactory factory);
+
+    @BField
     ApplicationInfo mApplicationInfo();
 
     @BField
