@@ -7,6 +7,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.IIntentReceiver;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.PackageInfo;
 import android.content.pm.ProviderInfo;
@@ -33,6 +34,7 @@ import black.android.util.BRSingleton;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
+import top.niunaijun.blackbox.core.system.accounts.BAccountManagerService;
 import top.niunaijun.blackbox.entity.AppConfig;
 import top.niunaijun.blackbox.entity.am.RunningAppProcessInfo;
 import top.niunaijun.blackbox.entity.am.RunningServiceInfo;
@@ -141,6 +143,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 boolean googleProviderAuthority = providerAuthority.contains("com.google.android.gms")
                         || authority.contains("com.android.vending")
                         || authority.contains("com.google.android.gsf")
+                        || "com.google.android.setupwizard.partner".equals(authority)
                         || "com.google.settings".equals(authority);
                 ProviderInfo virtualGoogleProvider = googleProviderAuthority
                         ? BlackBoxCore.getBPackageManager().resolveContentProvider(
@@ -152,7 +155,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     // Find it from the virtual package's provider list and resolve
                     // it by component, still inside the selected virtual user.
                     String[] googlePackages = {"com.google.android.gms", "com.google.android.gsf",
-                            "com.android.vending"};
+                            "com.android.vending", "com.google.android.partnersetup"};
                     for (String packageName : googlePackages) {
                         if (!BlackBoxCore.get().isInstalled(packageName, BActivityThread.getUserId())) {
                             continue;
@@ -183,9 +186,6 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 boolean useRealProvider = auth.equals("settings")
                         || auth.equals("media")
                         || auth.equals("telephony")
-                        // SetupWizard is a host system package rather than a virtual clone.
-                        // GMS account setup reads this provider while checking the device.
-                        || auth.equals("com.google.android.setupwizard.partner")
                         || auth.equals("com.huawei.android.launcher.settings")
                         || auth.equals("com.hihonor.android.launcher.settings")
                         || (googleProviderAuthority && virtualGoogleProvider == null);
@@ -278,7 +278,8 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                                     new ContentProviderStub()
                                             .wrapper(
                                                     BRContentProviderNative.get().asInterface(providerBinder),
-                                                    providerInfo.packageName));
+                                                    providerInfo.packageName,
+                                                    providerInfo.authority));
                 }
 
                 return content;
@@ -349,8 +350,13 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
     private static Object acquireExternalSetupWizardProvider(Object who, Method method,
             Object[] args) throws Throwable {
-        if (args == null || args.length < 2
-                || !"com.google.android.setupwizard.partner".equals(args[0])) {
+        if (args == null || args.length < 2 || !(args[0] instanceof String)) {
+            return method.invoke(who, args);
+        }
+
+        String authority = (String) args[0];
+        boolean setupWizardProvider = "com.google.android.setupwizard.partner".equals(authority);
+        if (!setupWizardProvider) {
             return method.invoke(who, args);
         }
 
@@ -365,7 +371,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 + " userId=" + requestedUserId + " hostUserId=" + hostUserId
                 + " holder=" + (content == null ? "null" : content.getClass().getName()));
         if (content != null) {
-            ContentProviderDelegate.update(content, "com.google.android.setupwizard.partner");
+            ContentProviderDelegate.update(content, authority);
         }
         return content;
     }
@@ -376,9 +382,28 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             Intent intent = (Intent) args[1];
             String resolvedType = (String) args[2];
-            ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager().resolveService(intent, 0, resolvedType, BActivityThread.getUserId());
+            int userId = BActivityThread.getUserId();
+            boolean googleCheckin = isGoogleCheckinRequestFromGms(
+                    intent, BActivityThread.getAppPackageName());
+            ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager()
+                    .resolveService(intent, 0, resolvedType, userId);
             if (resolveInfo == null) {
+                if (googleCheckin) {
+                    ComponentName component = intent.getComponent();
+                    Slog.e(TAG, "google_checkin_service_start route=blocked_unresolved_virtual"
+                            + " userId=" + userId + " action=" + intent.getAction()
+                            + " component=" + component);
+                    // A failed virtual lookup must not silently start a device-wide
+                    // Google check-in service with the clone's request.
+                    return null;
+                }
                 return method.invoke(who, args);
+            }
+
+            if (googleCheckin) {
+                Slog.i(TAG, "google_checkin_service_start route=virtual userId=" + userId
+                        + " action=" + intent.getAction()
+                        + " component=" + resolveInfo.serviceInfo.name);
             }
 
             int requireForegroundIndex = getRequireForeground();
@@ -386,7 +411,23 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             if (requireForegroundIndex != -1) {
                 requireForeground = (boolean) args[requireForegroundIndex];
             }
-            return BlackBoxCore.getBActivityManager().startService(intent, resolvedType, requireForeground, BActivityThread.getUserId());
+            Object result = BlackBoxCore.getBActivityManager()
+                    .startService(intent, resolvedType, requireForeground, userId);
+            if (googleCheckin) {
+                Slog.i(TAG, "google_checkin_service_start route=virtual_dispatch_complete"
+                        + " userId=" + userId + " result=" + result);
+            }
+            return result;
+        }
+
+        public static boolean isGoogleCheckinStart(Intent intent) {
+            return intent != null
+                    && "com.google.android.gms.checkin.CHECKIN_START_ACTION".equals(intent.getAction());
+        }
+
+        public static boolean isGoogleCheckinRequestFromGms(Intent intent, String callerPackage) {
+            return isGoogleCheckinStart(intent)
+                    && top.niunaijun.blackbox.core.GmsCore.GMS_PKG.equals(callerPackage);
         }
 
         public int getRequireForeground() {
@@ -501,6 +542,11 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         boolean googleSignIn = "com.google.android.gms.auth.api.signin.service.START".equals(intent.getAction());
         ComponentName requested = intent.getComponent();
         String requestedPackage = requested == null ? intent.getPackage() : requested.getPackageName();
+        if (requestedPackage == null && isGoogleDynamicServiceAction(intent.getAction())) {
+            // GSF and GMS clients often bind their broker actions without setting
+            // a package. Keep those requests inside the current virtual user.
+            requestedPackage = "com.google.android.gms";
+        }
         int userId = intent.getIntExtra("_B_|_UserId", BActivityThread.getUserId());
         boolean virtualGoogle = "com.google.android.gms".equals(requestedPackage)
                 && BlackBoxCore.get().isInstalled(requestedPackage, userId);
@@ -855,6 +901,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class RegisterReceiverWithFeature extends MethodHook{
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            addVirtualAccountChangedAction(args);
             MethodParameterUtils.replaceFirstAppPkg(args);
             int receiverIndex = getReceiverIndex();
             if (args[receiverIndex] != null) {
@@ -907,6 +954,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            addVirtualAccountChangedAction(args);
             MethodParameterUtils.replaceFirstAppPkg(args);
             int receiverIndex = 2;
             if (args[receiverIndex] != null) {
@@ -927,6 +975,20 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             }
             return CloneHardwareIdentityHooks.virtualizeBatteryIntent(
                     (Intent) method.invoke(who, args));
+        }
+    }
+
+    private static void addVirtualAccountChangedAction(Object[] args) {
+        for (int i = 0; i < args.length; i++) {
+            if (!(args[i] instanceof IntentFilter)) continue;
+            IntentFilter filter = (IntentFilter) args[i];
+            if (!filter.hasAction("android.accounts.action.VISIBLE_ACCOUNTS_CHANGED")
+                    || filter.hasAction(BAccountManagerService.ACTION_VIRTUAL_ACCOUNTS_CHANGED)) {
+                continue;
+            }
+            IntentFilter virtualFilter = new IntentFilter(filter);
+            virtualFilter.addAction(BAccountManagerService.ACTION_VIRTUAL_ACCOUNTS_CHANGED);
+            args[i] = virtualFilter;
         }
     }
 

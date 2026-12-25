@@ -154,6 +154,11 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
                     black.android.app.ResultInfoContext resultInfo = BRResultInfo.get(result);
                     Integer resultCode = resultInfo.mResultCode();
                     Intent data = resultInfo.mData();
+                    if (isGoogleAccountResultActivity(receiverName)) {
+                        Slog.i("GoogleAccountResultTrace", "receiver=" + receiverName
+                                + " resultCode=" + resultCode
+                                + " hasData=" + (data != null));
+                    }
                     if (isAvatarFlowActivity(receiverName)) {
                         String uriScheme = data == null || data.getData() == null
                                 ? "none" : data.getData().getScheme();
@@ -174,6 +179,13 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
     private static boolean isAvatarFlowActivity(String activityName) {
         return activityName != null && (activityName.contains(".profile.avatar.")
                 || activityName.contains(".profile.business.ur."));
+    }
+
+    private static boolean isGoogleAccountResultActivity(String activityName) {
+        return activityName != null
+                && ((activityName.startsWith("com.google.android.gms.")
+                        && activityName.contains(".auth.uiflows.addaccount."))
+                    || activityName.startsWith("com.google.android.gm."));
     }
 
     private boolean handleLaunchActivity(Object client) {
@@ -287,7 +299,7 @@ public class HCallbackProxy implements IInjectHook, Handler.Callback {
      * handing that Intent to ActivityThread, so guest Parcelables can be unmarshalled.
      */
     private static void setVirtualTargetIntentClassLoader(Intent intent) {
-        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.VANILLA_ICE_CREAM || intent == null) return;
+        if (intent == null) return;
         ClassLoader classLoader = BActivityThread.getApplicationClassLoader();
         if (classLoader == null) return;
         intent.setExtrasClassLoader(classLoader);

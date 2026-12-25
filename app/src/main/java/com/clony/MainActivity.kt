@@ -609,10 +609,6 @@ class MainActivity : ComponentActivity() {
                 " busyPackage=" + busyPackageState.value)
             return
         }
-        cloneLaunchBlockMessage(tile.packageName)?.let { message ->
-            showInfo(message)
-            return
-        }
         runCatching {
             startActivity(Intent(this, CloneShortcutActivity::class.java).apply {
                 action = ACTION_OPEN_CLONE
@@ -1416,7 +1412,9 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 error("Couldn't save the package name for copy ${index + 1}.")
                             }
-                            val googleServices = runtime.installGoogleSignInServices(user.id)
+                            val googleServices = runtime.installGoogleSignInServices(
+                                user.id, tile.packageName
+                            )
                             if (googleServices.success) {
                                 Log.i(TRACE_TAG, "clone_create google_services_ready package=" +
                                     tile.packageName + " userId=" + user.id)
@@ -1584,7 +1582,7 @@ class MainActivity : ComponentActivity() {
                         runtime.uninstallPackageAsUser(tile.packageName, userId)
                         error("Couldn't save the app's private container name.")
                     }
-                    runtime.installGoogleSignInServices(userId)
+                    runtime.installGoogleSignInServices(userId, tile.packageName)
                 }
                 refreshApps()
                 showInfo("Added ${tile.label} to container $userId. Its app data is separate from other apps in that container.")

@@ -11,8 +11,10 @@ import top.niunaijun.blackbox.fake.service.base.ValueMethodProxy;
 import top.niunaijun.blackbox.utils.HostRuntimePermissions;
 import top.niunaijun.blackbox.utils.FrameworkServiceCache;
 import top.niunaijun.blackbox.utils.Slog;
+import top.niunaijun.blackbox.utils.compat.ContextCompat;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
 import java.lang.reflect.Method;
+import java.lang.reflect.Constructor;
 
 
 public class IPermissionManagerProxy extends BinderInvocationStub {
@@ -75,6 +77,7 @@ public class IPermissionManagerProxy extends BinderInvocationStub {
         addMethodHook(new HostPackageQuery("getPermissionFlags"));
         addMethodHook(new HostPackageQuery("getPermissionRequestState"));
         addMethodHook(new HostPackageQuery("shouldShowRequestPermissionRationale"));
+        addMethodHook(new RegisterAttributionSource());
         if (BuildCompat.isOreo()) {
             addMethodHook(new ValueMethodProxy("notifyDexLoad", 0));
             addMethodHook(new ValueMethodProxy("notifyPackageUse", 0));
@@ -116,6 +119,75 @@ public class IPermissionManagerProxy extends BinderInvocationStub {
             HostRuntimePermissions.rewriteCurrentClonePackage(args);
             return method.invoke(who, args);
         }
+    }
+
+    public static class RegisterAttributionSource extends MethodHook {
+        @Override
+        protected String getMethodName() {
+            return "registerAttributionSource";
+        }
+
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (shouldUseHostOwnedAttributionToken(BActivityThread.getAppPackageName())) {
+                Slog.i(TAG, "virtual_attribution_registration_skipped package="
+                        + BActivityThread.getAppPackageName() + " hostUid=" + BlackBoxCore.getHostUid());
+                return method.getReturnType() == void.class ? null : new android.os.Binder();
+            }
+            rewriteAttributionSourcesForHost(args);
+            return method.invoke(who, args);
+        }
+    }
+
+    public static boolean shouldUseHostOwnedAttributionToken(String packageName) {
+        return BuildCompat.isS() && "com.google.android.gms".equals(packageName);
+    }
+
+    public static void rewriteAttributionSourcesForHost(Object[] args) {
+        if (!BuildCompat.isS() || args == null) return;
+        for (int i = 0; i < args.length; i++) {
+            Object arg = args[i];
+            if (arg != null && "android.content.AttributionSourceState".equals(arg.getClass().getName())) {
+                Slog.w(TAG, "AttributionSourceState is hidden on this Android release; registration uses the host token");
+            } else if (arg != null
+                    && "android.content.AttributionSource".equals(arg.getClass().getName())) {
+                try {
+                    args[i] = createHostAttributionSource(arg);
+                    Slog.i(TAG, "virtual_attribution_source_rewritten hostUid=" + BlackBoxCore.getHostUid());
+                } catch (Throwable error) {
+                    Slog.w(TAG, "Could not rebuild virtual attribution source; fixing its state", error);
+                    ContextCompat.fixAttributionSourceState(arg, BlackBoxCore.getHostUid());
+                }
+            }
+        }
+    }
+
+    private static Object createHostAttributionSource(Object source) throws Exception {
+        Class<?> sourceClass = source.getClass();
+        Class<?> builderClass = Class.forName(sourceClass.getName() + "$Builder");
+        Constructor<?> constructor = builderClass.getConstructor(int.class);
+        Object builder = constructor.newInstance(BlackBoxCore.getHostUid());
+        builderClass.getMethod("setPackageName", String.class)
+                .invoke(builder, BlackBoxCore.getHostPkg());
+
+        Object attributionTag = sourceClass.getMethod("getAttributionTag").invoke(source);
+        if (attributionTag instanceof String) {
+            builderClass.getMethod("setAttributionTag", String.class).invoke(builder, attributionTag);
+        }
+        try {
+            Object token = sourceClass.getMethod("getToken").invoke(source);
+            if (token instanceof android.os.IBinder) {
+                builderClass.getMethod("setToken", android.os.IBinder.class).invoke(builder, token);
+            }
+        } catch (NoSuchMethodException ignored) {
+        }
+
+        Object next = sourceClass.getMethod("getNext").invoke(source);
+        if (next != null) {
+            builderClass.getMethod("setNext", sourceClass)
+                    .invoke(builder, createHostAttributionSource(next));
+        }
+        return builderClass.getMethod("build").invoke(builder);
     }
 
     @Override

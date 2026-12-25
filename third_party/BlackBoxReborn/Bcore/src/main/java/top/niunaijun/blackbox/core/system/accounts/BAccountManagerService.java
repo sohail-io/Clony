@@ -68,6 +68,7 @@ import top.niunaijun.blackbox.utils.ArrayUtils;
 import top.niunaijun.blackbox.utils.CloseUtils;
 import top.niunaijun.blackbox.utils.FileUtils;
 import top.niunaijun.blackbox.proxy.ProxyManifest;
+import top.niunaijun.blackbox.proxy.record.ProxyBroadcastRecord;
 import top.niunaijun.blackbox.utils.Slog;
 import top.niunaijun.blackbox.utils.compat.AccountManagerCompat;
 
@@ -75,6 +76,8 @@ import top.niunaijun.blackbox.utils.compat.AccountManagerCompat;
 @SuppressLint("InlinedApi")
 public class BAccountManagerService extends IBAccountManagerService.Stub implements ISystemService , PackageMonitor {
     private static final String TAG = "AccountManagerService";
+    public static final String ACTION_VIRTUAL_ACCOUNTS_CHANGED =
+            "top.niunaijun.blackbox.action.VIRTUAL_ACCOUNTS_CHANGED";
 
     private static BAccountManagerService sService = new BAccountManagerService();
 
@@ -87,6 +90,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     private final BPackageManagerService mPms;
     private final Map<Integer, BUserAccounts> mUserAccountsMap = new HashMap<>();
     private final AuthenticatorCache mAuthenticatorCache = new AuthenticatorCache();
+    private final Map<Integer, Map<String, Map<String, Integer>>> mReceiversForType = new HashMap<>();
 
     private final LinkedList<TokenCache> mTokenCaches = new LinkedList<>();
     private final LinkedHashMap<String, Session> mSessions = new LinkedHashMap<String, Session>();
@@ -965,12 +969,94 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
     @Override
     public void registerAccountListener(String[] accountTypes, String opPackageName, int userId) throws RemoteException {
-
+        Objects.requireNonNull(opPackageName, "opPackageName cannot be null");
+        synchronized (mReceiversForType) {
+            Map<String, Map<String, Integer>> receivers = mReceiversForType.get(userId);
+            if (receivers == null) {
+                receivers = new HashMap<>();
+                mReceiversForType.put(userId, receivers);
+            }
+            String[] types = accountTypes == null ? new String[]{null} : accountTypes;
+            for (String type : types) {
+                Map<String, Integer> packages = receivers.get(type);
+                if (packages == null) {
+                    packages = new HashMap<>();
+                    receivers.put(type, packages);
+                }
+                Integer count = packages.get(opPackageName);
+                packages.put(opPackageName, count == null ? 1 : count + 1);
+            }
+        }
     }
 
     @Override
     public void unregisterAccountListener(String[] accountTypes, String opPackageName, int userId) throws RemoteException {
+        Objects.requireNonNull(opPackageName, "opPackageName cannot be null");
+        synchronized (mReceiversForType) {
+            Map<String, Map<String, Integer>> receivers = mReceiversForType.get(userId);
+            if (receivers == null) {
+                throw new IllegalArgumentException("attempt to unregister wrong receiver");
+            }
+            String[] types = accountTypes == null ? new String[]{null} : accountTypes;
+            for (String type : types) {
+                Map<String, Integer> packages = receivers.get(type);
+                Integer count = packages == null ? null : packages.get(opPackageName);
+                if (count == null) {
+                    throw new IllegalArgumentException("attempt to unregister wrong receiver");
+                }
+                if (count == 1) {
+                    packages.remove(opPackageName);
+                } else {
+                    packages.put(opPackageName, count - 1);
+                }
+                if (packages.isEmpty()) {
+                    receivers.remove(type);
+                }
+            }
+            if (receivers.isEmpty()) {
+                mReceiversForType.remove(userId);
+            }
+        }
+    }
 
+    private void notifyAccountListeners(Account account, int userId) {
+        List<String> packages = new ArrayList<>();
+        synchronized (mReceiversForType) {
+            Map<String, Map<String, Integer>> receivers = mReceiversForType.get(userId);
+            if (receivers == null) return;
+            Map<String, Integer> typedReceivers = receivers.get(account.type);
+            Map<String, Integer> allReceivers = receivers.get(null);
+            if (typedReceivers != null) packages.addAll(typedReceivers.keySet());
+            if (allReceivers != null) {
+                for (String packageName : allReceivers.keySet()) {
+                    if (!packages.contains(packageName)) packages.add(packageName);
+                }
+            }
+        }
+
+        BUserAccounts userAccounts = getUserAccounts(userId);
+        for (String packageName : packages) {
+            boolean visible;
+            synchronized (userAccounts.lock) {
+                visible = isVisibleAccountVisibility(
+                        resolveAccountVisibility(account, packageName, userAccounts));
+            }
+            if (visible) {
+                notifyPackage(packageName, userId);
+            }
+        }
+    }
+
+    private void notifyPackage(String packageName, int userId) {
+        Intent intent = new Intent(ACTION_VIRTUAL_ACCOUNTS_CHANGED);
+        intent.setPackage(packageName);
+        intent.setFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+        Intent proxyIntent = BlackBoxCore.getBActivityManager().sendBroadcast(intent, null, userId);
+        if (proxyIntent == null) {
+            return;
+        }
+        ProxyBroadcastRecord.saveStub(proxyIntent, intent, userId);
+        mContext.sendBroadcast(proxyIntent);
     }
 
     private boolean addAccountInternal(BUserAccounts accounts, Account account, String password,
@@ -1002,6 +1088,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             }
         }
         saveAllAccounts();
+        notifyAccountListeners(account, accounts.userId);
         return true;
     }
 
@@ -1117,6 +1204,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         return "com.google.android.gms".equals(packageName)
                 || "com.google.android.gsf".equals(packageName)
                 || "com.android.vending".equals(packageName)
+                || "com.google.android.gm".equals(packageName)
                 || "com.google.android.youtube".equals(packageName);
     }
 

@@ -50,12 +50,73 @@ public class ContentServiceStub extends BinderInvocationStub {
         }
     }
 
+    @ProxyMethod("getMasterSyncAutomatically")
+    public static class GetMasterSyncAutomatically extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if ("com.microsoft.office.outlook".equals(BActivityThread.getAppPackageName())) {
+                // Outlook's Settings screen reads the device-wide sync flag, which
+                // ordinary cloned apps cannot access with READ_SYNC_SETTINGS. Keep
+                // this query virtual and report sync as disabled for the clone.
+                return false;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getMasterSyncAutomaticallyAsUser")
+    public static class GetMasterSyncAutomaticallyAsUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if ("com.microsoft.office.outlook".equals(BActivityThread.getAppPackageName())) {
+                return false;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
     @ProxyMethod("removePeriodicSync")
     public static class RemovePeriodicSync extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             if ("com.google.android.gms".equals(BActivityThread.getAppPackageName())) {
                 Log.i(TAG, "Ignoring virtual GMS request to remove host periodic sync settings");
+                return null;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("setIsSyncable")
+    public static class SetIsSyncable extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if ("com.google.android.gms".equals(BActivityThread.getAppPackageName())) {
+                Log.i(TAG, "Ignoring virtual GMS request to change host syncability");
+                return null;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("setSyncAutomatically")
+    public static class SetSyncAutomatically extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if ("com.google.android.gms".equals(BActivityThread.getAppPackageName())) {
+                Log.i(TAG, "Ignoring virtual GMS request to change host automatic sync settings");
+                return null;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("addPeriodicSync")
+    public static class AddPeriodicSync extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if ("com.google.android.gms".equals(BActivityThread.getAppPackageName())) {
+                Log.i(TAG, "Ignoring virtual GMS request to add host periodic sync settings");
                 return null;
             }
             return method.invoke(who, args);

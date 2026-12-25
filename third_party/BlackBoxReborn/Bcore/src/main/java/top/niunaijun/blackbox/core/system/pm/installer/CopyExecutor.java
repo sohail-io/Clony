@@ -5,6 +5,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.core.system.pm.BPackageSettings;
@@ -14,6 +15,7 @@ import top.niunaijun.blackbox.utils.NativeUtils;
 
 
 public class CopyExecutor implements Executor {
+    public static final int ERROR_NO_SPACE = -2;
 
     @Override
     public int exec(BPackageSettings ps, InstallOption option, int userId) {
@@ -32,7 +34,7 @@ public class CopyExecutor implements Executor {
             }
         } catch (Exception e) {
             e.printStackTrace();
-            return -1;
+            return copyFailureCode(e);
         }
         if (option.isFlag(InstallOption.FLAG_STORAGE)) {
             
@@ -76,11 +78,22 @@ public class CopyExecutor implements Executor {
                 }
             } catch (IOException e) {
                 e.printStackTrace();
-                return -1;
+                return copyFailureCode(e);
             }
         } else if (option.isFlag(InstallOption.FLAG_SYSTEM)) {
             
         }
         return 0;
+    }
+
+    private static int copyFailureCode(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            String message = cause.getMessage();
+            if (message != null && message.toLowerCase(Locale.ROOT)
+                    .contains("no space left on device")) {
+                return ERROR_NO_SPACE;
+            }
+        }
+        return -1;
     }
 }

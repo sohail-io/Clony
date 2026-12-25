@@ -2,6 +2,7 @@ package top.niunaijun.blackbox.fake.service.context.providers;
 
 import android.os.IInterface;
 import android.os.Build;
+import android.net.Uri;
 
 import java.lang.reflect.Method;
 
@@ -19,10 +20,17 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
     public static final String TAG = "ContentProviderStub";
     private IInterface mBase;
     private String mAppPkg;
+    private String mProviderAuthorities;
 
     public IInterface wrapper(final IInterface contentProviderProxy, final String appPkg) {
+        return wrapper(contentProviderProxy, appPkg, null);
+    }
+
+    public IInterface wrapper(final IInterface contentProviderProxy, final String appPkg,
+            final String providerAuthorities) {
         mBase = contentProviderProxy;
         mAppPkg = appPkg;
+        mProviderAuthorities = providerAuthorities;
         injectHook();
         return (IInterface) getProxyInvocation();
     }
@@ -50,9 +58,7 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         
         
         String methodName = method.getName();
-
-        
-        
+        rewriteLegacyGoogleProviderUris(args);
         if (!"call".equals(methodName)) {
             
             if (args != null && args.length > 0) {
@@ -130,6 +136,43 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
     }
 
     /**
+     * Newer GSF builds keep the legacy provider component but expose its authority under a
+     * privacy-safe name. ActivityManager lookup is routed by the new authority, while GMS still
+     * sends legacy URIs. Normalize those URIs before they reach ContentProvider.Transport, which
+     * rejects a URI whose authority differs from the provider's declared authority.
+     */
+    private void rewriteLegacyGoogleProviderUris(Object[] args) {
+        if (!"com.google.android.gsf".equals(mAppPkg) || args == null
+                || mProviderAuthorities == null) {
+            return;
+        }
+
+        String canonicalAuthority = null;
+        for (String candidate : mProviderAuthorities.split(";")) {
+            String value = candidate.trim();
+            if (!value.isEmpty() && !"com.google.android.gsf.gservices".equals(value)
+                    && !"com.google.settings".equals(value)) {
+                canonicalAuthority = value;
+                break;
+            }
+        }
+        if (canonicalAuthority == null) return;
+
+        for (int i = 0; i < args.length; i++) {
+            if (!(args[i] instanceof Uri)) continue;
+            Uri uri = (Uri) args[i];
+            String authority = uri.getAuthority();
+            if (!"com.google.android.gsf.gservices".equals(authority)
+                    && !"com.google.settings".equals(authority)) {
+                continue;
+            }
+            args[i] = uri.buildUpon().authority(canonicalAuthority).build();
+            Slog.i(TAG, "Mapped legacy Google provider URI authority=" + authority
+                    + " to=" + canonicalAuthority + " package=" + mAppPkg);
+        }
+    }
+
+    /**
      * Content providers invoked from a virtual app run through Clony's host
      * process. Binder therefore sees the host UID, while AttributionSource can
      * still carry the virtual UID. On Android 12+, rebuild that direct source
@@ -139,31 +182,12 @@ public class ContentProviderStub extends ClassInvocationStub implements BContent
         if (args == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             return false;
         }
-
-        try {
-            Class<?> sourceClass = Class.forName("android.content.AttributionSource");
-            Class<?> builderClass = Class.forName("android.content.AttributionSource$Builder");
-            Object builder = builderClass.getConstructor(int.class)
-                    .newInstance(BlackBoxCore.getHostUid());
-            builderClass.getMethod("setPackageName", String.class)
-                    .invoke(builder, BlackBoxCore.getHostPkg());
-            Object hostSource = builderClass.getMethod("build").invoke(builder);
-
-            boolean replaced = false;
-            for (int i = 0; i < args.length; i++) {
-                if (args[i] != null && sourceClass.isInstance(args[i])) {
-                    args[i] = hostSource;
-                    replaced = true;
-                    Slog.d(TAG, "Replaced provider AttributionSource with host identity"
-                            + " provider=" + mAppPkg + " argIndex=" + i);
-                }
-            }
-            return replaced;
-        } catch (Throwable error) {
-            Slog.w(TAG, "Could not rebuild provider AttributionSource: "
-                    + error.getMessage());
-            return false;
+        boolean replaced = AttributionSourceUtils.rewriteAttributionSourcesForHost(args);
+        if (replaced) {
+            Slog.d(TAG, "Rebuilt provider AttributionSource values with host identity"
+                    + " provider=" + mAppPkg);
         }
+        return replaced;
     }
 
     private Object getSafeDefaultValue(String methodName) {

@@ -81,7 +81,8 @@ bool disable_hidden_api(JNIEnv *env) {
                         return true;
                     }
                     env->ExceptionClear();
-                } else { env->ExceptionClear(); }
+                }
+                else { env->ExceptionClear(); }
             } else { env->ExceptionClear(); }
         } else { env->ExceptionClear(); }
     } else { env->ExceptionClear(); }

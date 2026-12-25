@@ -51,13 +51,6 @@ class CloneShortcutActivity : ComponentActivity() {
             return
         }
 
-        cloneLaunchBlockMessage(packageName)?.let { message ->
-            traceShortcut("blocked_unsupported_clone", packageName, userId)
-            toast(message)
-            finishShortcutActivity()
-            return
-        }
-
         lifecycleScope.launch {
             try {
                 val isValidClone = withContext(Dispatchers.IO) {
@@ -78,7 +71,9 @@ class CloneShortcutActivity : ComponentActivity() {
                     packageName == "com.ss.android.ugc.trill"
                 if (tikTokSmsFlow) {
                     val googleServices = withContext(Dispatchers.IO) {
-                        runCatching { BlackBoxCore.get().installGoogleSignInServices(userId) }
+                        runCatching {
+                            BlackBoxCore.get().installGoogleSignInServices(userId, packageName)
+                        }
                             .getOrNull()
                     }
                     googleServicesPreflightDone = googleServices?.success == true
@@ -318,7 +313,7 @@ class CloneShortcutActivity : ComponentActivity() {
 
                 if (!googleServicesPreflightDone) {
                     val googleServices = withContext(Dispatchers.IO) {
-                        BlackBoxCore.get().installGoogleSignInServices(userId)
+                        BlackBoxCore.get().installGoogleSignInServices(userId, packageName)
                     }
                     traceShortcut(
                         "google_services_preflight success=${googleServices.success} message=${googleServices.msg}",

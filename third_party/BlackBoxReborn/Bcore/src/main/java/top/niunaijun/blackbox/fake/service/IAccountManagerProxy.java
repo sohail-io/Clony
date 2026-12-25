@@ -1,11 +1,14 @@
 package top.niunaijun.blackbox.fake.service;
 
 import android.accounts.Account;
+import android.accounts.AccountManager;
 import android.accounts.IAccountManagerResponse;
 import android.content.Context;
 import android.os.Bundle;
+import android.os.RemoteException;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Map;
 
 import black.android.accounts.BRIAccountManagerStub;
@@ -14,6 +17,7 @@ import top.niunaijun.blackbox.fake.frameworks.BAccountManager;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
+import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.utils.Slog;
 
 
@@ -91,7 +95,8 @@ public class IAccountManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return BAccountManager.get().getAccountsByTypeForPackage((String) args[0], (String) args[1]);
+            return BAccountManager.get().getAccountsByTypeForPackage(
+                    (String) args[0], (String) args[1]);
         }
     }
 
@@ -110,7 +115,68 @@ public class IAccountManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            BAccountManager.get().getAccountsByFeatures((IAccountManagerResponse) args[0], (String) args[1], (String[]) args[2]);
+            String accountType = (String) args[1];
+            String[] features = (String[]) args[2];
+            if ("com.google.android.gm".equals(BActivityThread.getAppPackageName())
+                    && "com.google".equals(accountType)
+                    && features != null) {
+                // The cloned GMS authenticator can report a valid mail account as
+                // ineligible for Gmail renaming. Keep that optional capability from
+                // hiding the account in Gmail's setup lookup; Gmail can still query
+                // rename eligibility separately when it needs that operation.
+                ArrayList<String> compatibleFeatures = new ArrayList<>();
+                for (String feature : features) {
+                    if (!"service_gmailrenameeligible".equals(feature)) {
+                        compatibleFeatures.add(feature);
+                    }
+                }
+                if (compatibleFeatures.size() != features.length) {
+                    features = compatibleFeatures.toArray(new String[0]);
+                }
+            }
+            BAccountManager.get().getAccountsByFeatures((IAccountManagerResponse) args[0],
+                    accountType, features);
+            return 0;
+        }
+    }
+
+    @ProxyMethod("hasFeatures")
+    public static class hasFeatures extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            IAccountManagerResponse response = (IAccountManagerResponse) args[0];
+            Account requestedAccount = (Account) args[1];
+            String[] features = (String[]) args[2];
+            if (response == null) throw new IllegalArgumentException("response is null");
+            if (requestedAccount == null) throw new IllegalArgumentException("account is null");
+
+            // Calling the host AccountManager here fails AppOps package checks because
+            // cloned apps share the host UID. Resolve the feature check through the
+            // virtual AccountManager and translate its account list into hasFeatures' boolean.
+            BAccountManager.get().getAccountsByFeatures(new IAccountManagerResponse.Stub() {
+                @Override
+                public void onResult(Bundle result) throws RemoteException {
+                    android.os.Parcelable[] accounts = result == null
+                            ? null : result.getParcelableArray(AccountManager.KEY_ACCOUNTS);
+                    boolean matched = false;
+                    if (accounts != null) {
+                        for (android.os.Parcelable candidate : accounts) {
+                            if (requestedAccount.equals(candidate)) {
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+                    Bundle featureResult = new Bundle();
+                    featureResult.putBoolean(AccountManager.KEY_BOOLEAN_RESULT, matched);
+                    response.onResult(featureResult);
+                }
+
+                @Override
+                public void onError(int errorCode, String errorMessage) throws RemoteException {
+                    response.onError(errorCode, errorMessage);
+                }
+            }, requestedAccount.type, features);
             return 0;
         }
     }

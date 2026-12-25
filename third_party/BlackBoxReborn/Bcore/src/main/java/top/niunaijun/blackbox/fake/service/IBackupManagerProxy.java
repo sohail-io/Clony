@@ -60,4 +60,30 @@ public class IBackupManagerProxy extends BinderInvocationStub {
             return method.invoke(who, args);
         }
     }
+
+    @ProxyMethod("getAvailableRestoreTokenForUser")
+    public static class GetAvailableRestoreTokenForUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if ("com.google.android.gms".equals(BActivityThread.getAppPackageName())) {
+                Slog.i(TAG, "virtual_backup_restore_token package=com.google.android.gms"
+                        + " userId=" + BActivityThread.getUserId() + " result=none");
+                return 0L;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getAvailableRestoreToken")
+    public static class GetAvailableRestoreToken extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if ("com.google.android.gms".equals(BActivityThread.getAppPackageName())) {
+                Slog.i(TAG, "virtual_backup_restore_token package=com.google.android.gms"
+                        + " userId=" + BActivityThread.getUserId() + " result=none");
+                return 0L;
+            }
+            return method.invoke(who, args);
+        }
+    }
 }

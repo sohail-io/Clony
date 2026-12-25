@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.core.GmsCore;
 import top.niunaijun.blackbox.core.IBActivityThread;
 import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.core.system.notification.BNotificationManagerService;
@@ -69,7 +70,7 @@ public class BProcessManagerService implements ISystemService {
                 bProcess = new HashMap<>();
             }
             if (bpid == -1) {
-                app = bProcess.get(getProcessKey(processName, processInstanceName));
+                app = bProcess.get(getProcessKey(packageName, processName, processInstanceName));
                 if (app != null) {
                     if (app.initLock != null) {
                         if (!app.initLock.block(10000)) {
@@ -163,9 +164,16 @@ public class BProcessManagerService implements ISystemService {
         }
     }
 
-    private static String getProcessKey(String processName, String processInstanceName) {
+    public static String getProcessKey(String packageName, String processName,
+                                       String processInstanceName) {
+        // GMS and GSF may share a virtual UID and declare the same Android
+        // process name. A BlackBox process can load only one package identity,
+        // so keep those runtime packages in separate host process slots.
+        String packageScopedProcessName = GmsCore.usesSharedRuntimeData(packageName)
+                ? packageName + "|" + processName : processName;
         return processInstanceName == null || processInstanceName.isEmpty()
-                ? processName : processName + "#isolated:" + processInstanceName;
+                ? packageScopedProcessName
+                : packageScopedProcessName + "#isolated:" + processInstanceName;
     }
 
     private int parseBPid(String stubProcessName) {
@@ -257,7 +265,7 @@ public class BProcessManagerService implements ISystemService {
             Map<String, ProcessRecord> processRecordMap = mProcessMap.get(buid);
             if (processRecordMap == null)
                 return null;
-            return processRecordMap.get(getProcessKey(processName, processInstanceName));
+            return processRecordMap.get(getProcessKey(packageName, processName, processInstanceName));
         }
     }
 

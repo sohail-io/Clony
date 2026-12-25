@@ -40,6 +40,7 @@ import top.niunaijun.blackbox.core.system.am.BActivityManagerService;
 import top.niunaijun.blackbox.core.system.user.BUserHandle;
 import top.niunaijun.blackbox.core.system.user.BUserInfo;
 import top.niunaijun.blackbox.core.system.user.BUserManagerService;
+import top.niunaijun.blackbox.core.system.pm.installer.CopyExecutor;
 import top.niunaijun.blackbox.entity.pm.InstallOption;
 import top.niunaijun.blackbox.entity.pm.InstalledPackageRequest;
 import top.niunaijun.blackbox.entity.pm.InstallResult;
@@ -141,7 +142,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         if (comp != null) {
             final List<ResolveInfo> list = new ArrayList<>(1);
             final ServiceInfo si = getServiceInfo(comp, flags, userId);
-            if (si != null) {
+            if (hasUsableServiceInfo(si)) {
                 
                 
                 
@@ -169,7 +170,10 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
                 matches = mComponentResolver.queryServices(intent, resolvedType, flags, userId);
             }
         }
-        if (matches != null && !matches.isEmpty()) return matches;
+        if (matches != null && !matches.isEmpty()) {
+            List<ResolveInfo> usable = usableServiceResults(matches);
+            if (!usable.isEmpty()) return usable;
+        }
 
         // Public PackageInfo imports don't contain manifest service filters. Use
         // Android only to discover Google component names; always return virtual
@@ -178,15 +182,18 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         for (ResolveInfo host : BlackBoxCore.getPackageManager().queryIntentServices(
                 intent, flags | PackageManager.GET_RESOLVED_FILTER)) {
             ServiceInfo source = host.serviceInfo;
-            if (source == null || !GmsCore.isGoogleService(source.packageName)) continue;
+            if (!hasUsableServiceInfo(source) || !GmsCore.isGoogleService(source.packageName)) continue;
             ServiceInfo virtual = getServiceInfo(new ComponentName(source.packageName, source.name), flags, userId);
-            if (virtual == null) continue;
+            if (!hasUsableServiceInfo(virtual)) continue;
             ResolveInfo resolved = new ResolveInfo(host);
             resolved.serviceInfo = virtual;
             discovered.add(resolved);
         }
+        String requestedPackage = intent.getPackage();
+        boolean canRouteDynamicGmsAction = intent.getComponent() == null
+                && (requestedPackage == null || GmsCore.GMS_PKG.equals(requestedPackage));
         if (discovered.isEmpty()
-                && GmsCore.GMS_PKG.equals(intent.getPackage())
+                && canRouteDynamicGmsAction
                 && isGoogleDynamicServiceAction(intent.getAction())) {
             // GMS uses dynamically dispatched API actions that are not all
             // published as manifest intent filters (for example
@@ -195,7 +202,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             // GMS can dispatch it inside this virtual user.
             ServiceInfo virtualBroker = getServiceInfo(new ComponentName(
                     GmsCore.GMS_PKG, GmsCore.GMS_PKG + ".chimera.GmsApiService"), flags, userId);
-            if (virtualBroker != null) {
+            if (hasUsableServiceInfo(virtualBroker)) {
                 ResolveInfo broker = new ResolveInfo();
                 broker.serviceInfo = virtualBroker;
                 discovered.add(broker);
@@ -204,6 +211,20 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             }
         }
         return discovered;
+    }
+
+    private static List<ResolveInfo> usableServiceResults(List<ResolveInfo> results) {
+        List<ResolveInfo> usable = new ArrayList<>(results.size());
+        for (ResolveInfo result : results) {
+            if (result != null && hasUsableServiceInfo(result.serviceInfo)) {
+                usable.add(result);
+            }
+        }
+        return usable;
+    }
+
+    private static boolean hasUsableServiceInfo(ServiceInfo serviceInfo) {
+        return serviceInfo != null && serviceInfo.applicationInfo != null;
     }
 
     private static boolean isGoogleDynamicServiceAction(String action) {
@@ -967,6 +988,10 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
             int installStatus = BPackageInstallerService.get()
                     .installPackageAsUser(packageSettings, userId);
+            if (installStatus == CopyExecutor.ERROR_NO_SPACE) {
+                return result.installError(packageName,
+                        "Not enough free device storage to copy this app. Free storage and retry.");
+            }
             if (installStatus < 0) {
                 return result.installError(packageName, "install apk error.");
             }

@@ -549,6 +549,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         BRLoadedApk.get(loadedApk)._set_mSecurityViolation(false);
         
         BRLoadedApk.get(loadedApk)._set_mApplicationInfo(applicationInfo);
+        ensureGsfProviderClassLoader(packageName, loadedApk, applicationInfo);
         ensureSplitApkAssets(packageContext, applicationInfo);
         PackedLayoutResources.install(packageContext, loadedApk, applicationInfo.sourceDir);
 
@@ -1284,6 +1285,42 @@ public class BActivityThread extends IBActivityThread.Stub {
         } catch (Throwable error) {
             Slog.w(TAG, "Could not add split resource APKs for " + info.packageName
                     + ": " + error.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * API 35 can create the virtual GSF LoadedApk with an empty dex path even
+     * though its copied base APK contains GservicesProvider. Install an explicit
+     * loader for the virtual APK before ActivityThread attaches its providers.
+     */
+    private static void ensureGsfProviderClassLoader(String packageName, Object loadedApk,
+                                                       ApplicationInfo applicationInfo) {
+        if (!"com.google.android.gsf".equals(packageName)
+                || applicationInfo == null || TextUtils.isEmpty(applicationInfo.sourceDir)) {
+            return;
+        }
+        StringBuilder codePath = new StringBuilder(applicationInfo.sourceDir);
+        if (applicationInfo.splitSourceDirs != null) {
+            for (String splitPath : applicationInfo.splitSourceDirs) {
+                if (!TextUtils.isEmpty(splitPath)) {
+                    codePath.append(File.pathSeparator).append(splitPath);
+                }
+            }
+        }
+
+        ClassLoader classLoader = new dalvik.system.PathClassLoader(
+                codePath.toString(), applicationInfo.nativeLibraryDir,
+                ClassLoader.getSystemClassLoader());
+        try {
+            classLoader.loadClass("com.google.android.gsf.gservices.GservicesProvider");
+            Reflector.with(loadedApk).field("mClassLoader").set(classLoader);
+            Slog.i(TAG, "Installed virtual GSF provider class loader sourceDir="
+                    + applicationInfo.sourceDir + " splitCount="
+                    + (applicationInfo.splitSourceDirs == null
+                    ? 0 : applicationInfo.splitSourceDirs.length));
+        } catch (Throwable error) {
+            Slog.e(TAG, "Could not load virtual GSF provider from "
+                    + applicationInfo.sourceDir, error);
         }
     }
 

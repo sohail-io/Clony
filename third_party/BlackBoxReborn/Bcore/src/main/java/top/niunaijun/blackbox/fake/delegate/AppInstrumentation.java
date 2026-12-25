@@ -27,6 +27,7 @@ import black.android.app.BRLoadedApk;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.app.CloneStaticTextOverlay;
+import top.niunaijun.blackbox.app.VirtualNewIntentDispatcher;
 import top.niunaijun.blackbox.core.NativeCore;
 import top.niunaijun.blackbox.fake.hook.HookManager;
 import top.niunaijun.blackbox.fake.hook.IInjectHook;
@@ -45,6 +46,26 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     private static final String TAG = AppInstrumentation.class.getSimpleName();
     private static final String GOOGLE_ADD_ACCOUNT_CONTROLLER =
             "com.google.android.gms.auth.uiflows.addaccount.AddAccountController";
+    private static final String OUTLOOK_INTERACTIVE_AUTH_ACTIVITY =
+            "com.microsoft.office.outlook.ui.InteractiveAuthActivity";
+    private static final String OUTLOOK_OAUTH_ACTIVITY =
+            "com.microsoft.office.outlook.ui.onboarding.oauth.OAuthActivity";
+    private static final String OUTLOOK_COMPOSE_ACTIVITY =
+            "com.microsoft.office.outlook.compose.ComposeActivityWithFragmentAffinity";
+    private static final String OUTLOOK_ONEAUTH_NAVIGATION_ACTIVITY =
+            "com.microsoft.authentication.internal.OneAuthNavigationActivity";
+    private static final String OUTLOOK_AUTH_PARAMETERS_CLASS =
+            "com.microsoft.office.outlook.models.AuthParameters";
+    private static final String OUTLOOK_AUTH_HELP_CONTEXT_CLASS =
+            "com.microsoft.office.outlook.olmcore.managers.telemetry.loginflow.AuthHelpTelemetryContext";
+    private static final String OUTLOOK_COMPOSE_INITIAL_DATA_CLASS =
+            "com.microsoft.office.outlook.compose.InitialData";
+    private static final String OUTLOOK_ONEAUTH_TRANSACTION_CLASS =
+            "com.microsoft.authentication.internal.OneAuthTransaction";
+    private static final String GOOGLE_SIGN_IN_HUB_ACTIVITY =
+            "com.google.android.gms.auth.api.signin.internal.SignInHubActivity";
+    private static final String GOOGLE_SIGN_IN_CONFIGURATION_CLASS =
+            "com.google.android.gms.auth.api.signin.internal.SignInConfiguration";
 
     private static final Map<String, AppComponentFactory> APP_COMPONENT_FACTORIES =
             new ConcurrentHashMap<>();
@@ -63,6 +84,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
     }
 
     public AppInstrumentation() {
+
     }
 
     @Override
@@ -374,6 +396,118 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         if (state != null) state.setClassLoader(guestClassLoader);
     }
 
+    private static void prepareOutlookAuthIntent(Activity activity) {
+        if (activity == null) return;
+        String expectedParcelable = outlookIntentParcelableClassName(activity.getClass().getName());
+        if (expectedParcelable == null) return;
+        Intent original = activity.getIntent();
+        if (original == null) return;
+
+        ClassLoader loader = activity.getClass().getClassLoader();
+        if (!canLoadClass(loader, expectedParcelable)) {
+            loader = BActivityThread.getApplicationClassLoader();
+        }
+        if (!canLoadClass(loader, expectedParcelable)) {
+            Log.e(TAG, "Outlook activity loader cannot resolve " + expectedParcelable
+                    + "; activity=" + activity.getClass().getName() + " activityLoader="
+                    + loaderName(activity.getClass().getClassLoader())
+                    + " appLoader=" + loaderName(BActivityThread.getApplicationClassLoader()));
+            return;
+        }
+
+        Parcel parcel = Parcel.obtain();
+        try {
+            // The auth Parcelable can already be a lazy Bundle value holding the boot loader.
+            // Recreate the untouched Intent payload before Outlook reads that value, then set
+            // the guest loader on the fresh Bundle.
+            original.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            Intent refreshed = Intent.CREATOR.createFromParcel(parcel);
+            refreshed.setExtrasClassLoader(loader);
+            activity.setIntent(refreshed);
+            Log.i(TAG, "Rehydrated Outlook auth Intent activity=" + activity.getClass().getName()
+                    + " parcelable=" + expectedParcelable + " loader=" + loaderName(loader)
+                    + " oldIntentId=" + System.identityHashCode(original)
+                    + " newIntentId=" + System.identityHashCode(refreshed));
+        } catch (Throwable error) {
+            original.setExtrasClassLoader(loader);
+            Log.e(TAG, "Could not rehydrate Outlook auth Intent for "
+                    + activity.getClass().getName() + "; applied guest loader", error);
+        } finally {
+            parcel.recycle();
+        }
+    }
+
+    private static String outlookIntentParcelableClassName(String activityName) {
+        if (OUTLOOK_INTERACTIVE_AUTH_ACTIVITY.equals(activityName)) {
+            return OUTLOOK_AUTH_PARAMETERS_CLASS;
+        }
+        if (OUTLOOK_OAUTH_ACTIVITY.equals(activityName)) {
+            return OUTLOOK_AUTH_HELP_CONTEXT_CLASS;
+        }
+        if (OUTLOOK_COMPOSE_ACTIVITY.equals(activityName)) {
+            return OUTLOOK_COMPOSE_INITIAL_DATA_CLASS;
+        }
+        if (OUTLOOK_ONEAUTH_NAVIGATION_ACTIVITY.equals(activityName)) {
+            return OUTLOOK_ONEAUTH_TRANSACTION_CLASS;
+        }
+        return null;
+    }
+
+    private static boolean canLoadClass(ClassLoader classLoader, String className) {
+        if (classLoader == null || className == null) return false;
+        try {
+            Class.forName(className, false, classLoader);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void prepareGoogleSignInHubIntent(Activity activity, Bundle state) {
+        if (activity == null
+                || !GOOGLE_SIGN_IN_HUB_ACTIVITY.equals(activity.getClass().getName())) {
+            return;
+        }
+        Intent original = activity.getIntent();
+        if (original == null) return;
+
+        ClassLoader activityLoader = activity.getClass().getClassLoader();
+        ClassLoader threadLoader = Thread.currentThread().getContextClassLoader();
+        ClassLoader appLoader = BActivityThread.getApplicationClassLoader();
+        ClassLoader parcelableLoader = canLoadClass(activityLoader, GOOGLE_SIGN_IN_CONFIGURATION_CLASS)
+                ? activityLoader
+                : canLoadClass(threadLoader, GOOGLE_SIGN_IN_CONFIGURATION_CLASS) ? threadLoader
+                : canLoadClass(appLoader, GOOGLE_SIGN_IN_CONFIGURATION_CLASS) ? appLoader : null;
+        if (parcelableLoader == null) {
+            Log.e(TAG, "Google SignInHubActivity loaders cannot resolve SignInConfiguration; activityLoader="
+                    + loaderName(activityLoader) + " threadLoader=" + loaderName(threadLoader)
+                    + " appLoader=" + loaderName(appLoader));
+            return;
+        }
+
+        Parcel parcel = Parcel.obtain();
+        try {
+            // Play services reads SignInConfiguration during MAM onCreate. Recreate
+            // the lazy extras before that read so they use the activity's guest loader.
+            original.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            Intent refreshed = Intent.CREATOR.createFromParcel(parcel);
+            setInstagramIntentExtrasClassLoader(refreshed, parcelableLoader);
+            activity.setIntent(refreshed);
+            if (state != null) state.setClassLoader(parcelableLoader);
+            Log.i(TAG, "Rehydrated Google SignInHub Intent loader=" + loaderName(parcelableLoader)
+                    + " oldIntentId=" + System.identityHashCode(original)
+                    + " newIntentId=" + System.identityHashCode(refreshed));
+        } catch (Throwable error) {
+            setInstagramIntentExtrasClassLoader(original, parcelableLoader);
+            if (state != null) state.setClassLoader(parcelableLoader);
+            Log.e(TAG, "Could not rehydrate Google SignInHub Intent; applied guest loader", error);
+        } finally {
+            parcel.recycle();
+        }
+    }
+
     private static void prepareGoogleAccountActivityIntent(Activity activity, Bundle state) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
                 || activity == null
@@ -480,6 +614,9 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle, PersistableBundle persistentState) {
+        VirtualNewIntentDispatcher.prepareOutlookConversationLaunch(activity);
+        prepareOutlookAuthIntent(activity);
+        prepareGoogleSignInHubIntent(activity, icicle);
         prepareGuestClassLoader(activity, icicle);
         prepareGoogleAccountActivityIntent(activity, icicle);
         prepareFacebookIntentForApi35(activity);
@@ -496,6 +633,9 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
+        VirtualNewIntentDispatcher.prepareOutlookConversationLaunch(activity);
+        prepareOutlookAuthIntent(activity);
+        prepareGoogleSignInHubIntent(activity, icicle);
         prepareGuestClassLoader(activity, icicle);
         prepareGoogleAccountActivityIntent(activity, icicle);
         prepareFacebookIntentForApi35(activity);

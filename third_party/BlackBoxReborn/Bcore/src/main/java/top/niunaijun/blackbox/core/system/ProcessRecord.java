@@ -36,8 +36,8 @@ public class ProcessRecord extends Binder {
         this.info = info;
         this.processName = processName;
         this.processInstanceName = processInstanceName;
-        this.processKey = processInstanceName == null || processInstanceName.isEmpty()
-                ? processName : processName + "#isolated:" + processInstanceName;
+        this.processKey = BProcessManagerService.getProcessKey(
+                info.packageName, processName, processInstanceName);
     }
 
     public int getCallingBUid() {

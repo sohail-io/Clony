@@ -19,11 +19,14 @@ import java.util.Collections;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.dispatcher.AppServiceDispatcher;
 import top.niunaijun.blackbox.core.CrashHandler;
+import top.niunaijun.blackbox.core.GmsCore;
+import top.niunaijun.blackbox.core.system.BProcessManagerService;
 import top.niunaijun.blackbox.core.system.accounts.BAccountManagerService;
 import top.niunaijun.blackbox.core.system.accounts.BUserAccounts;
 import top.niunaijun.blackbox.core.system.user.BUserInfo;
 import top.niunaijun.blackbox.entity.AppConfig;
 import top.niunaijun.blackbox.fake.delegate.ServiceConnectionDelegate;
+import top.niunaijun.blackbox.fake.delegate.AppInstrumentation;
 import top.niunaijun.blackbox.fake.frameworks.BAccountManager;
 import top.niunaijun.blackbox.fake.service.IClipboardManagerProxy;
 import top.niunaijun.blackbox.fake.service.IActivityManagerProxy;
@@ -32,6 +35,39 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class AuthenticationRuntimeRegressionTest {
+    @Test public void outlookActivitiesRehydrateTheirParcelableIntentExtras() throws Exception {
+        java.lang.reflect.Method parcelableForActivity = AppInstrumentation.class
+                .getDeclaredMethod("outlookIntentParcelableClassName", String.class);
+        parcelableForActivity.setAccessible(true);
+        assertEquals("com.microsoft.office.outlook.models.AuthParameters",
+                parcelableForActivity.invoke(null,
+                        "com.microsoft.office.outlook.ui.InteractiveAuthActivity"));
+        assertEquals("com.microsoft.office.outlook.olmcore.managers.telemetry.loginflow.AuthHelpTelemetryContext",
+                parcelableForActivity.invoke(null,
+                        "com.microsoft.office.outlook.ui.onboarding.oauth.OAuthActivity"));
+        assertEquals("com.microsoft.office.outlook.compose.InitialData",
+                parcelableForActivity.invoke(null,
+                        "com.microsoft.office.outlook.compose.ComposeActivityWithFragmentAffinity"));
+        assertEquals("com.microsoft.authentication.internal.OneAuthTransaction",
+                parcelableForActivity.invoke(null,
+                        "com.microsoft.authentication.internal.OneAuthNavigationActivity"));
+        assertNull(parcelableForActivity.invoke(null, "com.microsoft.office.outlook.MainActivity"));
+    }
+
+    @Test public void setupWizardPartnerProviderIsAvailableForGoogleAccountPreflight() {
+        android.content.Context context = androidx.test.core.app.ApplicationProvider
+                .getApplicationContext();
+        android.content.pm.ProviderInfo provider = context.getPackageManager()
+                .resolveContentProvider(com.clony.SetupWizardPartnerProvider.AUTHORITY, 0);
+        assertNotNull("Google account preflight needs the SetupWizard partner authority", provider);
+        if (context.getPackageName().equals(provider.packageName)) {
+            android.os.Bundle config = context.getContentResolver().call(
+                    com.clony.SetupWizardPartnerProvider.AUTHORITY, "getOverlayConfig", null, null);
+            assertNotNull("Fallback provider should return an empty overlay bundle", config);
+            assertTrue("Fallback overlay bundle should be empty", config.isEmpty());
+        }
+    }
+
     @Test public void clipboardRewritesCallerWithoutChangingAttributionOrPayload() {
         Object clip = new Object();
         Object[] args = {clip, "com.zhiliaoapp.musically", "feature-tag", 12345, 0};
@@ -403,9 +439,40 @@ public class AuthenticationRuntimeRegressionTest {
     @Test public void missingAndCrossUserServiceConfigurationIsRejected() {
         assertRejected(null, service(), 42);
         assertRejected(config(41), service(), 42);
-        AppConfig wrongProcess = config(42);
-        wrongProcess.processName = "wrong.process";
-        assertRejected(wrongProcess, service(), 42);
+        AppConfig wrongPackage = config(42);
+        wrongPackage.packageName = "com.example.other";
+        assertRejected(wrongPackage, service(), 42);
+    }
+
+    @Test public void googleCoreServiceCanCoalesceSiblingProcessWithinSameVirtualUser() {
+        AppConfig siblingProcess = config(42);
+        siblingProcess.processName = "com.google.android.gms.ui";
+        AppServiceDispatcher.validateServiceConfig(siblingProcess, service(), 42);
+    }
+
+    @Test public void nonGoogleServiceStillRejectsSiblingProcess() {
+        ServiceInfo service = service();
+        service.packageName = "com.example.app";
+        service.processName = "com.example.app";
+        AppConfig siblingProcess = new AppConfig();
+        siblingProcess.packageName = service.packageName;
+        siblingProcess.processName = "com.example.app:remote";
+        siblingProcess.userId = 42;
+        assertRejected(siblingProcess, service, 42);
+    }
+
+    @Test public void sharedGoogleRuntimePackagesUseSeparateProcessSlots() {
+        String processName = "com.google.android.gms.unstable";
+        String gmsKey = BProcessManagerService.getProcessKey(
+                GmsCore.GMS_PKG, processName, null);
+        String gsfKey = BProcessManagerService.getProcessKey(
+                GmsCore.GSF_PKG, processName, null);
+
+        assertNotEquals("GMS and GSF cannot reuse one package-configured process slot",
+                gmsKey, gsfKey);
+        assertEquals("The same Google package and process should keep a stable key",
+                gmsKey, BProcessManagerService.getProcessKey(
+                        GmsCore.GMS_PKG, processName, null));
     }
 
     private void assertRejected(AppConfig config, ServiceInfo service, int user) {
@@ -477,6 +544,27 @@ public class AuthenticationRuntimeRegressionTest {
         }
     }
 
+    @Test public void virtualGoogleCheckinStartReturnsResolvedService() {
+        int userId = top.niunaijun.blackbox.core.GmsCore.GOOGLE_RUNTIME_USER_ID;
+        top.niunaijun.blackbox.entity.pm.InstallResult install = BlackBoxCore.get()
+                .installGoogleSignInServices(userId);
+        assertTrue("Google runtime must be installed before checking preflight dispatch",
+                install.success);
+        Intent checkinIntent = new Intent(
+                "com.google.android.gms.checkin.CHECKIN_START_ACTION")
+                .setClassName(top.niunaijun.blackbox.core.GmsCore.GMS_PKG,
+                        top.niunaijun.blackbox.core.GmsCore.GMS_PKG
+                                + ".chimera.GmsIntentOperationService");
+        ResolveInfo checkinService = BlackBoxCore.getBPackageManager()
+                .resolveService(checkinIntent, 0, null, userId);
+        assertNotNull("Google account preflight needs the virtual check-in service", checkinService);
+        ComponentName startedCheckin = BlackBoxCore.getBActivityManager()
+                .startService(checkinIntent, null, false, userId);
+        assertEquals("Virtual startService must return the component GMS started",
+                new ComponentName(checkinService.serviceInfo.packageName,
+                        checkinService.serviceInfo.name), startedCheckin);
+    }
+
     @Test public void accountSessionRetainsTheVirtualUserForAuthenticatorBinding() {
         int userId = 9876;
         BUserAccounts accounts = BAccountManagerService.get().getUserAccounts(userId);
@@ -484,16 +572,64 @@ public class AuthenticationRuntimeRegressionTest {
     }
 
     @Test public void accountManagerPermissionIsScopedToVirtualGoogleServices() {
-        String permission = android.Manifest.permission.ACCOUNT_MANAGER;
         int hostUid = BlackBoxCore.getHostUid();
         assertTrue(IActivityManagerProxy.shouldGrantVirtualAccountManagerPermission(
-                permission, "com.google.android.gms", hostUid, hostUid));
+                android.Manifest.permission.ACCOUNT_MANAGER, "com.google.android.gms", hostUid, hostUid));
         assertFalse(IActivityManagerProxy.shouldGrantVirtualAccountManagerPermission(
-                permission, "com.zhiliaoapp.musically", hostUid, hostUid));
+                android.Manifest.permission.ACCOUNT_MANAGER, "com.zhiliaoapp.musically", hostUid, hostUid));
         assertFalse(IActivityManagerProxy.shouldGrantVirtualAccountManagerPermission(
-                permission, "com.google.android.gms", hostUid + 1, hostUid));
+                android.Manifest.permission.ACCOUNT_MANAGER, "com.google.android.gms", hostUid + 1, hostUid));
         assertFalse(IActivityManagerProxy.shouldGrantVirtualAccountManagerPermission(
                 android.Manifest.permission.GET_ACCOUNTS, "com.google.android.gms", hostUid, hostUid));
+    }
+
+    @Test public void permissionManagerAttributionSourceUsesHostIdentityForGoogleServices() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return;
+        assertTrue(top.niunaijun.blackbox.fake.service.IPermissionManagerProxy
+                .shouldUseHostOwnedAttributionToken("com.google.android.gms"));
+        assertFalse(top.niunaijun.blackbox.fake.service.IPermissionManagerProxy
+                .shouldUseHostOwnedAttributionToken("com.zhiliaoapp.musically"));
+        int hostUid = BlackBoxCore.getHostUid();
+        android.content.AttributionSource next = new android.content.AttributionSource.Builder(hostUid + 1)
+                .setPackageName("com.google.android.gms")
+                .build();
+        android.content.AttributionSource source = new android.content.AttributionSource.Builder(hostUid + 2)
+                .setPackageName("com.google.android.gms")
+                .setNext(next)
+                .build();
+
+        Object[] args = {source};
+        top.niunaijun.blackbox.fake.service.IPermissionManagerProxy.rewriteAttributionSourcesForHost(args);
+        android.content.AttributionSource rewritten = (android.content.AttributionSource) args[0];
+
+        assertEquals(hostUid, rewritten.getUid());
+        assertEquals(BlackBoxCore.getHostPkg(), rewritten.getPackageName());
+        assertEquals(hostUid, rewritten.getNext().getUid());
+        assertEquals(BlackBoxCore.getHostPkg(), rewritten.getNext().getPackageName());
+    }
+
+    @Test public void providerBundleAttributionSourcesUseHostIdentity() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return;
+        int hostUid = BlackBoxCore.getHostUid();
+        android.content.AttributionSource next = new android.content.AttributionSource.Builder(hostUid + 1)
+                .setPackageName("com.google.android.gms")
+                .build();
+        android.content.AttributionSource source = new android.content.AttributionSource.Builder(hostUid + 2)
+                .setPackageName("com.google.android.gms")
+                .setNext(next)
+                .build();
+        android.os.Bundle extras = new android.os.Bundle();
+        extras.putParcelable("attribution", source);
+
+        assertTrue(top.niunaijun.blackbox.utils.AttributionSourceUtils
+                .rewriteAttributionSourcesForHost(new Object[]{extras}));
+        android.content.AttributionSource rewritten = (android.content.AttributionSource)
+                extras.getParcelable("attribution");
+        assertNotNull(rewritten);
+        assertEquals(hostUid, rewritten.getUid());
+        assertEquals(BlackBoxCore.getHostPkg(), rewritten.getPackageName());
+        assertEquals(hostUid, rewritten.getNext().getUid());
+        assertEquals(BlackBoxCore.getHostPkg(), rewritten.getNext().getPackageName());
     }
 
     private static AppConfig config(int userId) {

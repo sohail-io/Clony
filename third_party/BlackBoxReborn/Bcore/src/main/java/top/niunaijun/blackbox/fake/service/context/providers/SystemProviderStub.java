@@ -331,6 +331,14 @@ public class SystemProviderStub extends ClassInvocationStub implements BContentP
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (top.niunaijun.blackbox.utils.AttributionSourceUtils
+                    .rewriteAttributionSourcesForHost(args)) {
+                VirtualRuntimeTrace.eventOnce("settings_attribution_rewritten",
+                        BActivityThread.getAppPackageName(), BActivityThread.getAppProcessName(),
+                        BActivityThread.getUserId());
+                Slog.d("SystemProviderStub", "Rebuilt settings AttributionSource values with host identity");
+                return;
+            }
             // Android 12+ exposes AttributionSource.Builder as a public API. The
             // runtime's virtual UID cannot be sent over Binder as the caller UID:
             // system providers validate it against the real Clony process UID.

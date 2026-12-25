@@ -42,10 +42,10 @@ public class ActiveServices {
     private final Map<IBinder, RunningServiceRecord> mRunningTokens = new HashMap<>();
     private final Map<IBinder, ConnectedServiceRecord> mConnectedServices = new HashMap<>();
 
-    public void startService(Intent intent, String resolvedType, boolean requireForeground, int userId) {
+    public ComponentName startService(Intent intent, String resolvedType, boolean requireForeground, int userId) {
         ResolveInfo resolveInfo = resolveService(intent, resolvedType, userId);
         if (resolveInfo == null)
-            return;
+            return null;
 
         ServiceInfo serviceInfo = resolveInfo.serviceInfo;
         ProcessRecord processRecord = BProcessManagerService.get().startProcessLocked(serviceInfo.packageName, serviceInfo.processName, userId, -1, Binder.getCallingPid());
@@ -60,16 +60,26 @@ public class ActiveServices {
         runningServiceRecord.getAndIncrementStartId();
         final Intent stubServiceIntent = createStubServiceIntent(
                 intent, serviceInfo, processRecord, runningServiceRecord, null);
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    BlackBoxCore.getContext().startService(stubServiceIntent);
-                } catch (Throwable e) {
-                    e.printStackTrace();
-                }
+        try {
+            ComponentName proxyService = BlackBoxCore.getContext().startService(stubServiceIntent);
+            if (proxyService == null) {
+                Log.e(TAG, "service_start_dispatch_failed package=" + serviceInfo.packageName
+                        + " service=" + serviceInfo.name + " process=" + serviceInfo.processName
+                        + " userId=" + userId + " reason=host_proxy_not_started");
+                onServiceDestroy(stubServiceIntent, userId);
+                return null;
             }
-        }).start();
+            Log.i(TAG, "service_start_dispatched package=" + serviceInfo.packageName
+                    + " service=" + serviceInfo.name + " process=" + serviceInfo.processName
+                    + " userId=" + userId + " proxy=" + proxyService.flattenToShortString());
+        } catch (Throwable error) {
+            Log.e(TAG, "service_start_dispatch_failed package=" + serviceInfo.packageName
+                    + " service=" + serviceInfo.name + " process=" + serviceInfo.processName
+                    + " userId=" + userId, error);
+            onServiceDestroy(stubServiceIntent, userId);
+            return null;
+        }
+        return new ComponentName(serviceInfo.packageName, serviceInfo.name);
     }
 
     public int stopService(Intent intent, String resolvedType, int userId) {

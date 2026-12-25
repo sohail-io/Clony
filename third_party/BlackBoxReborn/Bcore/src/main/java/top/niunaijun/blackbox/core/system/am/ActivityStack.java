@@ -158,6 +158,16 @@ public class ActivityStack {
         }
         Log.d(TAG, "startActivityLocked : " + resolveInfo.activityInfo);
         ActivityInfo activityInfo = resolveInfo.activityInfo;
+        if ("com.microsoft.office.outlook".equals(activityInfo.packageName)
+                && "com.acompli.acompli.CentralActivity".equals(activityInfo.name)
+                && "com.microsoft.office.outlook.action.OPEN_CONVERSATION".equals(intent.getAction())) {
+            // Outlook's reused CentralActivity is not navigating after the virtual
+            // new-intent callback. Run this conversation intent through its normal
+            // onCreate path, which dispatches the same action as an original launch.
+            activityInfo = new ActivityInfo(activityInfo);
+            activityInfo.launchMode = ActivityInfo.LAUNCH_MULTIPLE;
+            Log.i(TAG, "recreate Outlook CentralActivity for conversation navigation");
+        }
 
         ActivityRecord sourceRecord = findActivityRecordByToken(userId, resultTo);
         if (sourceRecord == null) {
@@ -219,7 +229,24 @@ public class ActivityStack {
                     Integer.toHexString(intent.getFlags()));
         }
 
+        if (isGoogleAccountFlow(activityInfo)) {
+            Log.i(TAG, "google_account_activity_start target="
+                    + ComponentUtils.toComponentName(activityInfo)
+                    + " source=" + (sourceRecord == null ? "none" : sourceRecord.component)
+                    + " resultToPresent=" + (resultTo != null)
+                    + " requestCode=" + requestCode
+                    + " intentFlags=0x" + Integer.toHexString(intent.getFlags())
+                    + " hasTask=" + (taskRecord != null));
+        }
+
         if (taskRecord == null || taskRecord.needNewTask()) {
+            if (resultTo != null && isGoogleAccountFlow(activityInfo)) {
+                Log.i(TAG, "google_account_activity_new_task target="
+                        + ComponentUtils.toComponentName(activityInfo)
+                        + " caller=" + (sourceRecord == null ? "none" : sourceRecord.component)
+                        + " requestCode=" + requestCode
+                        + " resultToPresent=true");
+            }
             return startActivityInNewTaskLocked(userId, intent, activityInfo, resultTo, launchModeFlags);
         }
         
@@ -360,12 +387,32 @@ public class ActivityStack {
         }
 
         if (newIntentRecord != null) {
-            finishActivityRecords(activitiesToFinish, "before new intent delivery");
             Log.i(TAG, "deliverNewIntent target=" + newIntentRecord.component + " taskId=" +
                     (newIntentRecord.task == null ? -1 : newIntentRecord.task.id) +
                     " finished=" + newIntentRecord.finished + " userId=" + userId);
-            deliverNewIntentLocked(newIntentRecord, intent);
-            return 0;
+            if (deliverNewIntentLocked(newIntentRecord, intent)) {
+                finishActivityRecords(activitiesToFinish, "before new intent delivery");
+                return 0;
+            }
+
+            // A singleTask activity record can outlive its virtual process. If its
+            // Binder is dead, finishing the activities above it and returning leaves
+            // the clone task empty (Outlook's OAuthActivity hit this path on Continue).
+            // Drop the stale record and start a fresh proxy activity instead.
+            Log.w(TAG, "relaunching after failed new intent delivery userId=" + userId +
+                    " target=" + newIntentRecord.component);
+            newIntentRecord.finished = true;
+            finishActivityRecord(newIntentRecord, "failed new intent delivery");
+            TaskRecord failedTask = newIntentRecord.task;
+            if (failedTask != null) {
+                failedTask.removeActivity(newIntentRecord);
+            }
+            mActivityIntents.remove(newIntentRecord);
+            finishActivityRecords(activitiesToFinish, "after failed new intent delivery");
+            if (failedTask != null && failedTask.needNewTask()) {
+                removeStaleTask(failedTask);
+            }
+            return startActivityInNewTaskLocked(userId, intent, activityInfo, null, launchModeFlags);
         } else if (ignore) {
             return 0;
         }
@@ -410,11 +457,13 @@ public class ActivityStack {
         }
     }
 
-    private void deliverNewIntentLocked(ActivityRecord activityRecord, Intent intent) {
+    private boolean deliverNewIntentLocked(ActivityRecord activityRecord, Intent intent) {
         try {
             activityRecord.processRecord.bActivityThread.handleNewIntent(activityRecord.token, intent);
+            return true;
         } catch (RemoteException e) {
             Log.e(TAG, "Unable to deliver new intent to " + activityRecord.component, e);
+            return false;
         }
     }
 
@@ -457,6 +506,14 @@ public class ActivityStack {
 
         BlackBoxCore.getContext().startActivity(shadow);
         return 0;
+    }
+
+    private static boolean isGoogleAccountFlow(ActivityInfo activityInfo) {
+        if (activityInfo == null || activityInfo.name == null) return false;
+        return ("com.google.android.gms".equals(activityInfo.packageName)
+                && activityInfo.name.contains(".auth.uiflows.addaccount."))
+                || ("com.google.android.gm".equals(activityInfo.packageName)
+                && activityInfo.name.contains(".setup.AccountSetupFinalGmail"));
     }
 
     private void removeStaleTask(TaskRecord staleTask) {

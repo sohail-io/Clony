@@ -7,6 +7,9 @@ import java.util.HashSet;
 import java.util.Set;
 
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.core.network.CloneProxyConfig;
+import top.niunaijun.blackbox.core.network.CloneProxyStore;
+import top.niunaijun.blackbox.entity.am.RunningAppProcessInfo;
 import top.niunaijun.blackbox.entity.pm.InstallResult;
 import top.niunaijun.blackbox.utils.Slog;
 
@@ -48,6 +51,10 @@ public class GmsCore {
     }
 
     public static boolean usesSharedRuntimeData(String packageName) {
+        return GMS_PKG.equals(packageName) || GSF_PKG.equals(packageName);
+    }
+
+    public static boolean canCoalesceServiceProcess(String packageName) {
         return GMS_PKG.equals(packageName) || GSF_PKG.equals(packageName);
     }
 
@@ -99,20 +106,29 @@ public class GmsCore {
      * instead of rejecting the cloned package name against Clony's Android UID.
      */
     public static InstallResult installGoogleSignInServices(int userId) {
+        return installGoogleSignInServices(userId, null);
+    }
+
+    /**
+     * Install the Google auth runtime and give its network-facing packages the
+     * same proxy route as the clone that is starting sign-in. Google account
+     * preflight performs device check-in from GMS before it shows the account UI.
+     */
+    public static InstallResult installGoogleSignInServices(int userId, String sourcePackage) {
         BlackBoxCore blackBoxCore = BlackBoxCore.get();
         if (!blackBoxCore.isSupportGms()) {
             return new InstallResult().installError(GMS_PKG,
                     "Google Play services is not installed on this device.");
         }
 
-        Set<String> authServices = new HashSet<>();
-        authServices.add(GMS_PKG);
-        authServices.add(GSF_PKG);
-        // Android 15's Google account preflight waits for the device check-in
-        // and configuration services that the host runtime has at boot.
-        authServices.add("com.google.android.configupdater");
-        authServices.add("com.google.android.onetimeinitializer");
+        // Google account setup depends on more than GMS and GSF. In particular,
+        // Android 15's add-account flow queries the SetupWizard partner provider
+        // before check-in, and GSF login supplies the account bridge used by GMS.
+        // Install the same companion service set used by installGApps so those
+        // providers and services exist in the virtual user.
+        Set<String> authServices = new HashSet<>(GOOGLE_SERVICE);
         blackBoxCore.createUser(GOOGLE_RUNTIME_USER_ID);
+
         Slog.i(TAG, "Preparing persistent virtual Google runtime for userId="
                 + GOOGLE_RUNTIME_USER_ID);
         InstallResult runtimeResult = installPackages(authServices, GOOGLE_RUNTIME_USER_ID);
@@ -121,14 +137,79 @@ public class GmsCore {
                     + runtimeResult.msg);
             return runtimeResult;
         }
-        if (userId == GOOGLE_RUNTIME_USER_ID) {
-            return runtimeResult;
+        InstallResult result = runtimeResult;
+        if (userId != GOOGLE_RUNTIME_USER_ID) {
+            Slog.i(TAG, "Preparing virtual Google sign-in services for userId=" + userId);
+            result = installPackages(authServices, userId);
+            Slog.i(TAG, "Virtual Google sign-in service preparation finished for userId=" + userId
+                    + ", success=" + result.success + ", message=" + result.msg);
         }
-        Slog.i(TAG, "Preparing virtual Google sign-in services for userId=" + userId);
-        InstallResult result = installPackages(authServices, userId);
-        Slog.i(TAG, "Virtual Google sign-in service preparation finished for userId=" + userId
-                + ", success=" + result.success + ", message=" + result.msg);
+        if (!result.success) {
+            return result;
+        }
+        if (sourcePackage != null && !sourcePackage.isEmpty()) {
+            try {
+                syncGoogleRuntimeProxy(sourcePackage, userId, authServices);
+            } catch (Throwable error) {
+                Slog.e(TAG, "Could not apply clone network route to Google sign-in services", error);
+                return new InstallResult().installError(GMS_PKG,
+                        "Couldn't prepare Google sign-in network access for this copy.");
+            }
+        }
         return result;
+    }
+
+    private static void syncGoogleRuntimeProxy(String sourcePackage, int sourceUserId,
+                                               Set<String> googlePackages) {
+        BlackBoxCore core = BlackBoxCore.get();
+        CloneProxyConfig sourceProxy = CloneProxyStore.read(
+                BlackBoxCore.getContext(), sourcePackage, sourceUserId);
+        // Google auth packages are installed in each clone's virtual user. User 1
+        // also keeps durable Google identity state, but its proxy belongs to copy 1.
+        // Applying copy 2's direct route here would silently remove copy 1's proxy.
+        int[] runtimeUsers = new int[]{sourceUserId};
+
+        for (int runtimeUserId : runtimeUsers) {
+            for (String packageName : googlePackages) {
+                if (!core.isInstalled(packageName, runtimeUserId)) continue;
+                CloneProxyConfig existing = CloneProxyStore.read(
+                        BlackBoxCore.getContext(), packageName, runtimeUserId);
+                if (sameProxy(existing, sourceProxy)) continue;
+                CloneProxyStore.save(BlackBoxCore.getContext(), packageName, runtimeUserId,
+                        sourceProxy);
+                restartRunningPackage(packageName, runtimeUserId);
+                Slog.i(TAG, "Applied clone proxy route to Google service package=" + packageName
+                        + " userId=" + runtimeUserId + " type=" + sourceProxy.type);
+            }
+        }
+    }
+
+    private static boolean sameProxy(CloneProxyConfig first, CloneProxyConfig second) {
+        return first.type == second.type
+                && first.port == second.port
+                && first.profileId == second.profileId
+                && first.host.equals(second.host)
+                && first.username.equals(second.username)
+                && first.password.equals(second.password)
+                && first.resolvedHost.equals(second.resolvedHost);
+    }
+
+    private static void restartRunningPackage(String packageName, int userId) {
+        try {
+            RunningAppProcessInfo running = BlackBoxCore.getBActivityManager()
+                    .getRunningAppProcesses(packageName, userId);
+            if (running == null || running.mAppProcessInfoList == null) return;
+            for (android.app.ActivityManager.RunningAppProcessInfo process
+                    : running.mAppProcessInfoList) {
+                if (process.processName != null) {
+                    BlackBoxCore.getBActivityManager().restartProcess(
+                            packageName, process.processName, userId);
+                }
+            }
+        } catch (Throwable error) {
+            Slog.w(TAG, "Could not restart Google service after proxy change: " + packageName,
+                    error);
+        }
     }
 
     private static void uninstallPackages(Set<String> list, int userId) {

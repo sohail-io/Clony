@@ -532,15 +532,30 @@ class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
 
     override fun onCreate() {
         super.onCreate()
-        if (applicationInfo.processName == packageName) {
+        SetupWizardPartnerProvider.ensureFallbackRegistered(this)
+        if (isHostMainProcess()) {
             DataStore.appTheme = Theme.BLACK
             DataStore.nightTheme = 1
             Theme.currentNightMode = 1
             Theme.applyNightTheme()
         }
         BlackBoxCore.get().doCreate()
-        if (applicationInfo.processName == packageName) {
+        if (isHostMainProcess()) {
             CloneShortcutMigration.migratePinnedShortcuts(this)
         }
+    }
+
+    private fun isHostMainProcess(): Boolean {
+        val currentProcessName = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            Application.getProcessName()
+        } else {
+            runCatching {
+                java.io.File("/proc/self/cmdline").readBytes()
+                    .takeWhile { it != 0.toByte() }
+                    .toByteArray()
+                    .toString(Charsets.UTF_8)
+            }.getOrNull()
+        }
+        return currentProcessName == packageName
     }
 }

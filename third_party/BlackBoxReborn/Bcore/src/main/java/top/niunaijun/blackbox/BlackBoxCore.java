@@ -1028,6 +1028,19 @@ public class BlackBoxCore extends ClientConfiguration {
         if (mRuntimeServiceBound || getContext() == null) return;
         try {
             Context context = getContext();
+            Intent runtimeServiceIntent = new Intent(context, DaemonService.class);
+            try {
+                if (BuildCompat.isOreo()) {
+                    context.startForegroundService(runtimeServiceIntent);
+                } else {
+                    context.startService(runtimeServiceIntent);
+                }
+                Slog.d(TAG, "Started the virtual runtime service from a client process");
+            } catch (Throwable startError) {
+                Slog.w(TAG, "Could not promote the virtual runtime service from a client process",
+                        startError);
+            }
+
             ServiceConnection connection = new ServiceConnection() {
                 @Override
                 public void onServiceConnected(ComponentName name, IBinder service) {
@@ -1040,7 +1053,7 @@ public class BlackBoxCore extends ClientConfiguration {
                 }
             };
             int flags = Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT | Context.BIND_ABOVE_CLIENT;
-            if (context.bindService(new Intent(context, DaemonService.class), connection, flags)) {
+            if (context.bindService(runtimeServiceIntent, connection, flags)) {
                 mRuntimeServiceConnection = connection;
                 mRuntimeServiceBound = true;
             } else {
@@ -1307,6 +1320,10 @@ public class BlackBoxCore extends ClientConfiguration {
 
     public InstallResult installGoogleSignInServices(int userId) {
         return GmsCore.installGoogleSignInServices(userId);
+    }
+
+    public InstallResult installGoogleSignInServices(int userId, String sourcePackage) {
+        return GmsCore.installGoogleSignInServices(userId, sourcePackage);
     }
 
     public boolean uninstallGms(int userId) {

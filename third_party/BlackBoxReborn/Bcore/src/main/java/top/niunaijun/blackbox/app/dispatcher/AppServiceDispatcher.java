@@ -76,7 +76,6 @@ public class AppServiceDispatcher {
             return START_NOT_STICKY;
         }
 
-
         Service service = getOrCreateService(stubRecord);
         if (service == null)
             return START_NOT_STICKY;
@@ -316,9 +315,35 @@ public class AppServiceDispatcher {
 
     public static void validateServiceConfig(AppConfig config, ServiceInfo service, int userId) {
         if (config == null || service == null || config.userId != userId
-                || !java.util.Objects.equals(config.packageName, service.packageName)
-                || !java.util.Objects.equals(config.processName, service.processName)) {
-            throw new IllegalStateException("Service process configuration does not match its virtual package/user");
+                || !java.util.Objects.equals(config.packageName, service.packageName)) {
+            throw new IllegalStateException("Service process configuration does not match its virtual package/user"
+                    + ": expected package=" + (service == null ? "null" : service.packageName)
+                    + " process=" + (service == null ? "null" : service.processName)
+                    + " userId=" + userId
+                    + ", actual package=" + (config == null ? "null" : config.packageName)
+                    + " process=" + (config == null ? "null" : config.processName)
+                    + " userId=" + (config == null ? "null" : config.userId)
+                    + " bpid=" + (config == null ? "null" : config.bpid));
+        }
+        if (!java.util.Objects.equals(config.processName, service.processName)) {
+            if (top.niunaijun.blackbox.core.GmsCore.canCoalesceServiceProcess(service.packageName)) {
+                // GMS/GSF keep sibling service processes in the same package and
+                // virtual user. Reuse this loaded package context instead of
+                // dropping account preflight when a sibling slot is already bound.
+                Slog.w(TAG, "service_process_coalesced package=" + service.packageName
+                        + " expectedProcess=" + service.processName
+                        + " actualProcess=" + config.processName
+                        + " userId=" + userId);
+                return;
+            }
+            throw new IllegalStateException("Service process configuration does not match its virtual process"
+                    + ": expected package=" + service.packageName
+                    + " process=" + service.processName
+                    + " userId=" + userId
+                    + ", actual package=" + config.packageName
+                    + " process=" + config.processName
+                    + " userId=" + config.userId
+                    + " bpid=" + config.bpid);
         }
     }
 
