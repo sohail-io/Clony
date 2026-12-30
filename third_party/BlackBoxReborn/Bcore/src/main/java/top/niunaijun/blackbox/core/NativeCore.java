@@ -46,7 +46,10 @@ public class NativeCore {
     public static native boolean disableResourceLoading();
 
     public static native int probeProxy(int type, String host, int port, byte[] username, byte[] password);
-    public static native boolean configureProxy(
+    /** Side-effect-free build capability check. Zero means supported. */
+    public static native int cloneProxySupportError();
+    /** Returns zero on success or the failure code supplied by native setup. */
+    public static native int configureProxy(
             int type, String host, int port, byte[] username, byte[] password,
             boolean socksUdpRelayEnabled, boolean remoteDnsEnabled, boolean deferHookInstall);
 
