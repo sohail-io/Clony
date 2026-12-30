@@ -382,16 +382,21 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             Intent intent = (Intent) args[1];
             String resolvedType = (String) args[2];
-            int userId = BActivityThread.getUserId();
+            int callerUserId = BActivityThread.getUserId();
             boolean googleCheckin = isGoogleCheckinRequestFromGms(
                     intent, BActivityThread.getAppPackageName());
+            // Device check-in state belongs to the persistent Google runtime, shared by
+            // Gmail copies. Starting it in each copy creates a fresh, isolated GMS
+            // install whose pre-add check-in cannot reuse the device's registered state.
+            int userId = resolveServiceUserId(intent, BActivityThread.getAppPackageName(), callerUserId);
             ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager()
                     .resolveService(intent, 0, resolvedType, userId);
             if (resolveInfo == null) {
                 if (googleCheckin) {
                     ComponentName component = intent.getComponent();
                     Slog.e(TAG, "google_checkin_service_start route=blocked_unresolved_virtual"
-                            + " userId=" + userId + " action=" + intent.getAction()
+                            + " callerUserId=" + callerUserId + " userId=" + userId
+                            + " action=" + intent.getAction()
                             + " component=" + component);
                     // A failed virtual lookup must not silently start a device-wide
                     // Google check-in service with the clone's request.
@@ -402,6 +407,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
             if (googleCheckin) {
                 Slog.i(TAG, "google_checkin_service_start route=virtual userId=" + userId
+                        + " callerUserId=" + callerUserId
                         + " action=" + intent.getAction()
                         + " component=" + resolveInfo.serviceInfo.name);
             }
@@ -415,7 +421,8 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     .startService(intent, resolvedType, requireForeground, userId);
             if (googleCheckin) {
                 Slog.i(TAG, "google_checkin_service_start route=virtual_dispatch_complete"
-                        + " userId=" + userId + " result=" + result);
+                        + " callerUserId=" + callerUserId + " userId=" + userId
+                        + " result=" + result);
             }
             return result;
         }
@@ -428,6 +435,13 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         public static boolean isGoogleCheckinRequestFromGms(Intent intent, String callerPackage) {
             return isGoogleCheckinStart(intent)
                     && top.niunaijun.blackbox.core.GmsCore.GMS_PKG.equals(callerPackage);
+        }
+
+        public static int resolveServiceUserId(Intent intent, String callerPackage,
+                                               int callerUserId) {
+            return isGoogleCheckinRequestFromGms(intent, callerPackage)
+                    ? top.niunaijun.blackbox.core.GmsCore.GOOGLE_RUNTIME_USER_ID
+                    : callerUserId;
         }
 
         public int getRequireForeground() {

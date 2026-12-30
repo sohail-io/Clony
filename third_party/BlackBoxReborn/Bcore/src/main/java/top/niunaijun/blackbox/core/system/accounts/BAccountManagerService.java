@@ -86,6 +86,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     
     private static final int MESSAGE_TIMED_OUT = 3;
     private static final int MESSAGE_COPY_SHARED_ACCOUNT = 4;
+    private static final long ACCOUNT_ADD_CALLBACK_DELAY_MS = 150;
 
     private final BPackageManagerService mPms;
     private final Map<Integer, BUserAccounts> mUserAccountsMap = new HashMap<>();
@@ -544,15 +545,22 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         final boolean customTokens =
                 authenticatorInfo != null && authenticatorInfo.desc.customTokens;
 
-        
-        final String callerPkg = loginOptions.getString(AccountManager.KEY_ANDROID_PACKAGE_NAME);
+        final Bundle options = copyAuthTokenOptions(loginOptions);
+        String callingPackage = options.getString(AccountManager.KEY_ANDROID_PACKAGE_NAME);
+        if (TextUtils.isEmpty(callingPackage)) {
+            try {
+                callingPackage = getCallingPackageName();
+            } catch (RuntimeException error) {
+                Slog.w(TAG, "Could not resolve caller package for auth-token request", error);
+            }
+        }
+        final String callerPkg = callingPackage;
 
-        
-        loginOptions.putInt(AccountManager.KEY_CALLER_UID, Binder.getCallingUid());
-        loginOptions.putInt(AccountManager.KEY_CALLER_PID, Binder.getCallingPid());
+        options.putInt(AccountManager.KEY_CALLER_UID, Binder.getCallingUid());
+        options.putInt(AccountManager.KEY_CALLER_PID, Binder.getCallingPid());
 
         if (notifyOnAuthFailure) {
-            loginOptions.putBoolean(AccountManagerCompat.KEY_NOTIFY_ON_FAILURE, true);
+            options.putBoolean(AccountManagerCompat.KEY_NOTIFY_ON_FAILURE, true);
         }
 
         
@@ -599,11 +607,11 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                 false ) {
             @Override
             protected String toDebugString(long now) {
-                if (loginOptions != null) loginOptions.keySet();
+                options.keySet();
                 return super.toDebugString(now) + ", getAuthToken"
                         + ", " + account.toString()
                         + ", authTokenType " + authTokenType
-                        + ", loginOptions " + loginOptions
+                        + ", loginOptions " + options
                         + ", notifyOnAuthFailure " + notifyOnAuthFailure;
             }
 
@@ -611,7 +619,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             public void run() throws RemoteException {
                 
                 
-                mAuthenticator.getAuthToken(this, account, authTokenType, loginOptions);
+                mAuthenticator.getAuthToken(this, account, authTokenType, options);
             }
 
             @Override
@@ -662,6 +670,10 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
         }.bind();
     }
 
+    static Bundle copyAuthTokenOptions(Bundle options) {
+        return options == null ? new Bundle() : new Bundle(options);
+    }
+
     @Override
     public void addAccount(IAccountManagerResponse response, String accountType, String authTokenType, String[] requiredFeatures, boolean expectActivityLaunch, Bundle optionsIn, int userId) throws RemoteException {
         if (response == null) throw new IllegalArgumentException("response is null");
@@ -674,22 +686,8 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
 
 
         BUserAccounts accounts = getUserAccounts(userId);
-        new Session(accounts, response, accountType, expectActivityLaunch,
-                true , null ,
-                false , true ) {
-            @Override
-            public void run() throws RemoteException {
-                mAuthenticator.addAccount(this, mAccountType, authTokenType, requiredFeatures,
-                        options);
-            }
-
-            @Override
-            protected String toDebugString(long now) {
-                return super.toDebugString(now) + ", addAccount"
-                        + ", accountType " + accountType
-                        + ", requiredFeatures " + Arrays.toString(requiredFeatures);
-            }
-        }.bind();
+        new AddAccountSession(accounts, response, accountType, authTokenType,
+                requiredFeatures, expectActivityLaunch, options).bind();
     }
 
     @Override
@@ -910,11 +908,40 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     @Override
     public boolean addAccountExplicitlyWithVisibility(Account account, String password,
                                                       Bundle extras, Map packageToVisibility, int userId) {
-        
-        
         BUserAccounts accounts = getUserAccounts(userId);
-        return addAccountInternal(accounts, account, password, extras,
+        boolean added = addAccountInternal(accounts, account, password, extras,
                 (Map<String, Integer>) packageToVisibility);
+        boolean accountPresent;
+        synchronized (accounts.lock) {
+            accountPresent = account != null && accounts.getAccount(account) != null;
+        }
+        if (accountPresent) {
+            // Google Play services can persist the account from its final add-account
+            // screen without sending the original authenticator session's last callback.
+            // Complete that waiting request after this binder call returns so Gmail can
+            // continue its setup flow with the account it just added.
+            mHandler.postDelayed(() -> completePendingAddAccountSessions(account, userId),
+                    ACCOUNT_ADD_CALLBACK_DELAY_MS);
+        }
+        return added;
+    }
+
+    private void completePendingAddAccountSessions(Account account, int userId) {
+        List<AddAccountSession> pending = new ArrayList<>();
+        synchronized (mSessions) {
+            for (Session session : mSessions.values()) {
+                if (session instanceof AddAccountSession) {
+                    AddAccountSession addSession = (AddAccountSession) session;
+                    if (addSession.isWaitingForExplicitAccount(account, userId)) {
+                        pending.add(addSession);
+                    }
+                }
+            }
+        }
+
+        for (AddAccountSession session : pending) {
+            session.completeForExplicitAccount(account, userId);
+        }
     }
 
     @Override
@@ -1593,7 +1620,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
             }
         }
 
-        IAccountManagerResponse getResponseAndClose() {
+        synchronized IAccountManagerResponse getResponseAndClose() {
             if (mResponse == null) {
                 
                 return null;
@@ -1769,16 +1796,21 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                 boolean needUpdate = mUpdateLastAuthenticatedTime
                         && (isSuccessfulConfirmCreds || isSuccessfulUpdateCredsOrAddAccount);
                 if (needUpdate || mAuthDetailsRequired) {
-                    boolean accountPresent = isAccountPresentForCaller(mAccountName, mAccountType, mAccounts.userId);
+                    String accountName = TextUtils.isEmpty(mAccountName)
+                            && isSuccessfulUpdateCredsOrAddAccount
+                            ? result.getString(AccountManager.KEY_ACCOUNT_NAME)
+                            : mAccountName;
+                    boolean accountPresent = !TextUtils.isEmpty(accountName)
+                            && isAccountPresentForCaller(accountName, mAccountType, mAccounts.userId);
                     if (needUpdate && accountPresent) {
-                        updateLastAuthenticatedTime(mAccounts, new Account(mAccountName, mAccountType));
+                        updateLastAuthenticatedTime(mAccounts, new Account(accountName, mAccountType));
                     }
                     if (mAuthDetailsRequired) {
                         long lastAuthenticatedTime = -1;
                         if (accountPresent) {
                             lastAuthenticatedTime = mAccounts
                                     .findAccountLastAuthenticatedTime(
-                                            new Account(mAccountName, mAccountType));
+                                            new Account(accountName, mAccountType));
                         }
                         result.putLong(AccountManager.KEY_LAST_AUTHENTICATED_TIME,
                                 lastAuthenticatedTime);
@@ -1969,6 +2001,73 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                     + " component=" + componentName);
 
             return true;
+        }
+    }
+
+    private final class AddAccountSession extends Session {
+        private final String authTokenType;
+        private final String[] requiredFeatures;
+        private final Bundle options;
+        private final PendingAccountAddRequest pendingAccountAdd;
+
+        AddAccountSession(BUserAccounts accounts, IAccountManagerResponse response,
+                          String accountType, String authTokenType, String[] requiredFeatures,
+                          boolean expectActivityLaunch, Bundle options) {
+            super(accounts, response, accountType, expectActivityLaunch,
+                    true, null, false, true);
+            this.authTokenType = authTokenType;
+            this.requiredFeatures = requiredFeatures;
+            this.options = options;
+            this.pendingAccountAdd = new PendingAccountAddRequest(
+                    accounts.userId, accountType, expectActivityLaunch);
+        }
+
+        @Override
+        public void run() throws RemoteException {
+            mAuthenticator.addAccount(this, mAccountType, authTokenType, requiredFeatures,
+                    options);
+        }
+
+        @Override
+        public void onResult(Bundle result) {
+            pendingAccountAdd.onAuthenticatorResult(result);
+            super.onResult(result);
+        }
+
+        boolean isWaitingForExplicitAccount(Account account, int userId) {
+            synchronized (mSessions) {
+                return mSessions.get(toString()) == this
+                        && mResponse != null
+                        && pendingAccountAdd.isWaitingFor(account, userId);
+            }
+        }
+
+        void completeForExplicitAccount(Account account, int userId) {
+            IAccountManagerResponse response;
+            Bundle result;
+            synchronized (mSessions) {
+                if (mSessions.get(toString()) != this || mResponse == null) return;
+                result = pendingAccountAdd.completeForExplicitlyAddedAccount(account, userId);
+                if (result == null) return;
+                response = getResponseAndClose();
+            }
+            if (response == null) return;
+
+            Slog.i(TAG, "authenticator_result route=virtual userId=" + userId
+                    + " accountType=" + mAccountType
+                    + " source=explicit_account_save hasAccountFields=true");
+            try {
+                response.onResult(result);
+            } catch (RemoteException error) {
+                Slog.w(TAG, "Could not return explicitly added account to caller", error);
+            }
+        }
+
+        @Override
+        protected String toDebugString(long now) {
+            return super.toDebugString(now) + ", addAccount"
+                    + ", accountType " + mAccountType
+                    + ", requiredFeatures " + Arrays.toString(requiredFeatures);
         }
     }
 

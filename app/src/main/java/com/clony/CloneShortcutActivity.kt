@@ -33,6 +33,7 @@ class CloneShortcutActivity : ComponentActivity() {
     private var cloneRequestsCamera = false
     private var cloneRequestsMedia = false
     private var cloneRequestsStorageWrite = false
+    private var storagePermissionRequestRequiresWrite = false
     private var cloneSmsPermissions = emptyArray<String>()
     private var googleServicesPreflightDone = false
 
@@ -206,7 +207,7 @@ class CloneShortcutActivity : ComponentActivity() {
         val granted = BlackBoxCore.get().hasStoragePermission(cloneRequestsStorageWrite)
         traceShortcut("storage_permission_result granted=" + granted, packageName, userId)
         if (!granted) {
-            val writeDenied = cloneRequestsStorageWrite &&
+            val writeDenied = storagePermissionRequestRequiresWrite &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
                     PackageManager.PERMISSION_GRANTED
             val message = if (writeDenied) {
@@ -216,6 +217,7 @@ class CloneShortcutActivity : ComponentActivity() {
             }
             toast(message)
         }
+        storagePermissionRequestRequiresWrite = false
         if (!packageName.isNullOrBlank() && userId >= 1) {
             if (granted) {
                 requestStoragePermissionOrContinue(packageName, userId)
@@ -230,11 +232,13 @@ class CloneShortcutActivity : ComponentActivity() {
     private fun requestStoragePermissionOrContinue(packageName: String, userId: Int) {
         val runtime = BlackBoxCore.get()
         if (cloneRequestsMedia && !runtime.hasStoragePermission()) {
+            storagePermissionRequestRequiresWrite = false
             traceShortcut("storage_permission_request write=false", packageName, userId)
             runtime.requestStoragePermission(this, false)
             return
         }
         if (cloneRequestsStorageWrite && !runtime.hasStoragePermission(true)) {
+            storagePermissionRequestRequiresWrite = true
             traceShortcut("storage_permission_request write=true", packageName, userId)
             runtime.requestStoragePermission(this, true)
             return

@@ -69,6 +69,24 @@ public class IUserManagerProxy extends BinderInvocationStub {
         return requestedPackage != null && requestedPackage.equals(virtualPackage);
     }
 
+    public static boolean shouldReportMainUser(String virtualPackage) {
+        return "com.google.android.gms".equals(virtualPackage);
+    }
+
+    @ProxyMethod("isMainUser")
+    public static class IsMainUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String virtualPackage = BActivityThread.getAppPackageName();
+            if (shouldReportMainUser(virtualPackage)) {
+                Slog.i(TAG, "virtual_main_user package=" + virtualPackage
+                        + " userId=" + BActivityThread.getUserId() + " result=true");
+                return true;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
     @ProxyMethod("getProfileParent")
     public static class GetProfileParent extends MethodHook {
         @Override

@@ -54,6 +54,12 @@ public class ContentServiceStub extends BinderInvocationStub {
     public static class GetMasterSyncAutomatically extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if ("com.google.android.gm".equals(BActivityThread.getAppPackageName())) {
+                // Gmail checks the device sync setting while finishing account setup.
+                // Its virtual process cannot read the host user's sync settings, so
+                // report the clone's sync state instead of letting the host check crash it.
+                return true;
+            }
             if ("com.microsoft.office.outlook".equals(BActivityThread.getAppPackageName())) {
                 // Outlook's Settings screen reads the device-wide sync flag, which
                 // ordinary cloned apps cannot access with READ_SYNC_SETTINGS. Keep
@@ -68,8 +74,55 @@ public class ContentServiceStub extends BinderInvocationStub {
     public static class GetMasterSyncAutomaticallyAsUser extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if ("com.google.android.gm".equals(BActivityThread.getAppPackageName())) {
+                return true;
+            }
             if ("com.microsoft.office.outlook".equals(BActivityThread.getAppPackageName())) {
                 return false;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getIsSyncable")
+    public static class GetIsSyncable extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if ("com.google.android.gm".equals(BActivityThread.getAppPackageName())) {
+                return 1;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getIsSyncableAsUser")
+    public static class GetIsSyncableAsUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if ("com.google.android.gm".equals(BActivityThread.getAppPackageName())) {
+                return 1;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSyncAutomatically")
+    public static class GetSyncAutomatically extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if ("com.google.android.gm".equals(BActivityThread.getAppPackageName())) {
+                return true;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("getSyncAutomaticallyAsUser")
+    public static class GetSyncAutomaticallyAsUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if ("com.google.android.gm".equals(BActivityThread.getAppPackageName())) {
+                return true;
             }
             return method.invoke(who, args);
         }

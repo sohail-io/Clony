@@ -16,6 +16,8 @@ import android.view.View;
 import android.util.Log;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
+import java.lang.reflect.Array;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -163,7 +165,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         if (intent != null) {
             // Keep the original, lazily parcelled Intent extras intact. Replacing
             // them with getExtras()' copy can lose the loader attached to mExtras.
-            setInstagramIntentExtrasClassLoader(intent, appClassLoader);
+            setIntentExtrasClassLoader(intent, appClassLoader);
         }
     }
 
@@ -186,7 +188,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         bundle.setClassLoader(classLoader);
     }
 
-    private static void setInstagramIntentExtrasClassLoader(Intent intent, ClassLoader classLoader) {
+    private static void setIntentExtrasClassLoader(Intent intent, ClassLoader classLoader) {
         if (intent == null || classLoader == null) return;
         intent.setExtrasClassLoader(classLoader);
         // Verify/update Intent.mExtras itself. getExtras() returns a Bundle copy,
@@ -218,7 +220,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         ClassLoader parcelableLoader = canLoadInstagramParcelable(activityLoader)
                 ? activityLoader : BActivityThread.getApplicationClassLoader();
         if (intent != null && parcelableLoader != null) {
-            setInstagramIntentExtrasClassLoader(intent, parcelableLoader);
+            setIntentExtrasClassLoader(intent, parcelableLoader);
         }
         Bundle extras = intent == null ? null : intent.getExtras();
         Log.i(TAG, "Instagram intent loader stage=" + stage + " activity="
@@ -239,7 +241,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         // checkActivity() and diagnostics may inspect extras before Instagram's
         // onCreate. Reapply on the original Intent immediately before delegation.
         if (intent != null && parcelableLoader != null) {
-            setInstagramIntentExtrasClassLoader(intent, parcelableLoader);
+            setIntentExtrasClassLoader(intent, parcelableLoader);
         }
     }
 
@@ -259,7 +261,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             original.writeToParcel(parcel, 0);
             parcel.setDataPosition(0);
             Intent refreshed = Intent.CREATOR.createFromParcel(parcel);
-            setInstagramIntentExtrasClassLoader(refreshed, loader);
+            setIntentExtrasClassLoader(refreshed, loader);
             activity.setIntent(refreshed);
             Log.i(TAG, "API35 rehydrated activity Intent oldId="
                     + System.identityHashCode(original) + " newId="
@@ -268,7 +270,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         } catch (Throwable error) {
             Log.e(TAG, "API35 failed to rehydrate Instagram activity Intent", error);
             // Keep the existing Activity Intent usable if rehydration cannot run.
-            setInstagramIntentExtrasClassLoader(original, loader);
+            setIntentExtrasClassLoader(original, loader);
         } finally {
             parcel.recycle();
         }
@@ -493,14 +495,14 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             original.writeToParcel(parcel, 0);
             parcel.setDataPosition(0);
             Intent refreshed = Intent.CREATOR.createFromParcel(parcel);
-            setInstagramIntentExtrasClassLoader(refreshed, parcelableLoader);
+            setIntentExtrasClassLoader(refreshed, parcelableLoader);
             activity.setIntent(refreshed);
             if (state != null) state.setClassLoader(parcelableLoader);
             Log.i(TAG, "Rehydrated Google SignInHub Intent loader=" + loaderName(parcelableLoader)
                     + " oldIntentId=" + System.identityHashCode(original)
                     + " newIntentId=" + System.identityHashCode(refreshed));
         } catch (Throwable error) {
-            setInstagramIntentExtrasClassLoader(original, parcelableLoader);
+            setIntentExtrasClassLoader(original, parcelableLoader);
             if (state != null) state.setClassLoader(parcelableLoader);
             Log.e(TAG, "Could not rehydrate Google SignInHub Intent; applied guest loader", error);
         } finally {
@@ -542,7 +544,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             original.writeToParcel(parcel, 0);
             parcel.setDataPosition(0);
             Intent refreshed = Intent.CREATOR.createFromParcel(parcel);
-            setInstagramIntentExtrasClassLoader(refreshed, parcelableLoader);
+            setIntentExtrasClassLoader(refreshed, parcelableLoader);
             activity.setIntent(refreshed);
             if (state != null) state.setClassLoader(parcelableLoader);
             Log.i(TAG, "Rehydrated Google account Intent oldId="
@@ -550,7 +552,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
                     + System.identityHashCode(refreshed));
         } catch (Throwable error) {
             Log.e(TAG, "Failed to rehydrate Google account Intent", error);
-            setInstagramIntentExtrasClassLoader(original, parcelableLoader);
+            setIntentExtrasClassLoader(original, parcelableLoader);
             if (state != null) state.setClassLoader(parcelableLoader);
         } finally {
             parcel.recycle();
@@ -564,6 +566,51 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             return true;
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    private static void prepareGmailWelcomeIntent(Activity activity, Bundle state) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM
+                || activity == null
+                || !"com.google.android.gm".equals(activity.getPackageName())
+                || !"com.google.android.gm.welcome.SetupAddressesActivity"
+                        .equals(activity.getClass().getName())) {
+            return;
+        }
+
+        Intent original = activity.getIntent();
+        if (original == null) return;
+        ClassLoader activityLoader = activity.getClass().getClassLoader();
+        ClassLoader appLoader = BActivityThread.getApplicationClassLoader();
+        ClassLoader parcelableLoader = canLoadClass(activityLoader,
+                "com.google.android.gm.welcome.WelcomeTourState")
+                ? activityLoader
+                : canLoadClass(appLoader, "com.google.android.gm.welcome.WelcomeTourState")
+                        ? appLoader : activityLoader;
+        if (parcelableLoader == null) return;
+
+        Parcel parcel = Parcel.obtain();
+        try {
+            // Gmail's first-run flow passes WelcomeTourState in a lazy Intent extra.
+            // On Android 15 it can retain the boot loader unless recreated before
+            // SetupAddressesActivity inflates its fragment.
+            original.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            Intent refreshed = Intent.CREATOR.createFromParcel(parcel);
+            setIntentExtrasClassLoader(refreshed, parcelableLoader);
+            activity.setIntent(refreshed);
+            if (state != null) state.setClassLoader(parcelableLoader);
+            Log.i(TAG, "Rehydrated Gmail setup Intent loader=" + loaderName(parcelableLoader)
+                    + " resolvesWelcomeTourState=" + canLoadClass(parcelableLoader,
+                            "com.google.android.gm.welcome.WelcomeTourState")
+                    + " oldIntentId=" + System.identityHashCode(original)
+                    + " newIntentId=" + System.identityHashCode(refreshed));
+        } catch (Throwable error) {
+            setIntentExtrasClassLoader(original, parcelableLoader);
+            if (state != null) state.setClassLoader(parcelableLoader);
+            Log.e(TAG, "Could not rehydrate Gmail setup Intent", error);
+        } finally {
+            parcel.recycle();
         }
     }
 
@@ -617,6 +664,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         VirtualNewIntentDispatcher.prepareOutlookConversationLaunch(activity);
         prepareOutlookAuthIntent(activity);
         prepareGoogleSignInHubIntent(activity, icicle);
+        prepareGmailWelcomeIntent(activity, icicle);
         prepareGuestClassLoader(activity, icicle);
         prepareGoogleAccountActivityIntent(activity, icicle);
         prepareFacebookIntentForApi35(activity);
@@ -636,6 +684,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         VirtualNewIntentDispatcher.prepareOutlookConversationLaunch(activity);
         prepareOutlookAuthIntent(activity);
         prepareGoogleSignInHubIntent(activity, icicle);
+        prepareGmailWelcomeIntent(activity, icicle);
         prepareGuestClassLoader(activity, icicle);
         prepareGoogleAccountActivityIntent(activity, icicle);
         prepareFacebookIntentForApi35(activity);
@@ -673,9 +722,51 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public void callApplicationOnCreate(Application app) {
+        installGoogleStatsFallback(app);
         checkHCallback();
         super.callApplicationOnCreate(app);
         PackedLayoutResources.installForApplication(app);
+    }
+
+    private static void installGoogleStatsFallback(Application app) {
+        if (app == null || !"com.google.android.gms".equals(BActivityThread.getAppPackageName())) {
+            return;
+        }
+        try {
+            Object statsManager = app.getSystemService("stats");
+            if (statsManager == null) {
+                Log.w("GoogleStatsCompat", "StatsManager unavailable to virtual Google services");
+                return;
+            }
+            black.android.app.StatsManagerContext statsBridge =
+                    black.android.app.BRStatsManager.get(statsManager);
+            if (statsBridge.mStatsManagerService() != null) return;
+
+            Class<?> serviceInterface = Class.forName("android.os.IStatsManagerService");
+            Object noOpService = Proxy.newProxyInstance(
+                    serviceInterface.getClassLoader(),
+                    new Class<?>[]{serviceInterface},
+                    (proxy, method, args) -> {
+                        Class<?> returnType = method.getReturnType();
+                        if (returnType == void.class) return null;
+                        if (returnType == boolean.class) return false;
+                        if (returnType == byte.class) return (byte) 0;
+                        if (returnType == short.class) return (short) 0;
+                        if (returnType == int.class) return 0;
+                        if (returnType == long.class) return 0L;
+                        if (returnType == float.class) return 0f;
+                        if (returnType == double.class) return 0d;
+                        if (returnType == char.class) return '\0';
+                        if (returnType.isArray()) {
+                            return Array.newInstance(returnType.getComponentType(), 0);
+                        }
+                        return null;
+                    });
+            statsBridge._set_mStatsManagerService(noOpService);
+            Log.i("GoogleStatsCompat", "Installed virtual stats fallback for Google services");
+        } catch (Throwable error) {
+            Log.w("GoogleStatsCompat", "Could not install virtual stats fallback", error);
+        }
     }
 
     @Override
@@ -725,7 +816,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
                 intent.getComponent() == null ? null : intent.getComponent().getPackageName()))) {
             ClassLoader extrasLoader = canLoadInstagramParcelable(cl)
                     ? cl : BActivityThread.getApplicationClassLoader();
-            setInstagramIntentExtrasClassLoader(intent, extrasLoader);
+            setIntentExtrasClassLoader(intent, extrasLoader);
         }
         try {
             String packageName = intent == null || intent.getComponent() == null
@@ -744,7 +835,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             if (intent != null && instagramActivity) {
                 ClassLoader activityLoader = activity.getClass().getClassLoader();
                 if (canLoadInstagramParcelable(activityLoader)) {
-                    setInstagramIntentExtrasClassLoader(intent, activityLoader);
+                    setIntentExtrasClassLoader(intent, activityLoader);
                 }
                 if (Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                     Log.i(TAG, "API35 newActivity after class=" + className + " intentId="

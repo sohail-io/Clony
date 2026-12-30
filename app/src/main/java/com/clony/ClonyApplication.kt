@@ -336,7 +336,6 @@ internal fun isTikTokWebViewProcess(packageName: String?, processName: String?):
 class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
-
         val runtime = BlackBoxCore.get()
         runtime.onBeforeMainApplicationAttach(this, base)
         runtime.doAttachBaseContext(base, object : ClientConfiguration() {
@@ -532,7 +531,6 @@ class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
 
     override fun onCreate() {
         super.onCreate()
-        SetupWizardPartnerProvider.ensureFallbackRegistered(this)
         if (isHostMainProcess()) {
             DataStore.appTheme = Theme.BLACK
             DataStore.nightTheme = 1

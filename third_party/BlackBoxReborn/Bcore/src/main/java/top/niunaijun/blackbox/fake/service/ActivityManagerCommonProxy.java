@@ -1,5 +1,6 @@
 package top.niunaijun.blackbox.fake.service;
 
+import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -21,6 +22,7 @@ import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.app.VirtualAccountActivityRouter;
 import top.niunaijun.blackbox.app.VirtualActivityResolver;
+import top.niunaijun.blackbox.core.system.am.ActivityStack;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 import top.niunaijun.blackbox.fake.provider.FileProviderHandler;
@@ -376,7 +378,27 @@ public class ActivityManagerCommonProxy {
     public static class getCallingPackage extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return BlackBoxCore.getBActivityManager().getCallingPackage((IBinder) args[0], BActivityThread.getUserId());
+            IBinder token = (IBinder) args[0];
+            String caller = BlackBoxCore.getBActivityManager()
+                    .getCallingPackage(token, BActivityThread.getUserId());
+            if ("com.google.android.gms".equals(BActivityThread.getAppPackageName())) {
+                Activity activity = null;
+                try {
+                    activity = BActivityThread.getActivityByToken(token);
+                } catch (Throwable ignored) {
+                    // ActivityThread can query the caller before its Activity record is attached.
+                }
+                String targetPackage = activity == null ? null : activity.getPackageName();
+                String targetClass = activity == null ? null : activity.getClass().getName();
+                String trustedCaller = ActivityStack.fallbackCallingPackage(
+                        targetPackage, targetClass, caller);
+                Slog.i(TAG, "google_account_get_calling_package target="
+                        + (targetClass == null ? "unavailable" : targetClass)
+                        + " tokenPresent=" + (token != null)
+                        + " baseResult=" + caller + " result=" + trustedCaller);
+                caller = trustedCaller;
+            }
+            return caller;
         }
     }
 

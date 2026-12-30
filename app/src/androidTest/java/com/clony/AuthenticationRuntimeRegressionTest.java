@@ -54,18 +54,13 @@ public class AuthenticationRuntimeRegressionTest {
         assertNull(parcelableForActivity.invoke(null, "com.microsoft.office.outlook.MainActivity"));
     }
 
-    @Test public void setupWizardPartnerProviderIsAvailableForGoogleAccountPreflight() {
+    @Test public void setupWizardPartnerAuthorityIsNotClaimedByClony() {
         android.content.Context context = androidx.test.core.app.ApplicationProvider
                 .getApplicationContext();
         android.content.pm.ProviderInfo provider = context.getPackageManager()
-                .resolveContentProvider(com.clony.SetupWizardPartnerProvider.AUTHORITY, 0);
-        assertNotNull("Google account preflight needs the SetupWizard partner authority", provider);
-        if (context.getPackageName().equals(provider.packageName)) {
-            android.os.Bundle config = context.getContentResolver().call(
-                    com.clony.SetupWizardPartnerProvider.AUTHORITY, "getOverlayConfig", null, null);
-            assertNotNull("Fallback provider should return an empty overlay bundle", config);
-            assertTrue("Fallback overlay bundle should be empty", config.isEmpty());
-        }
+                .resolveContentProvider("com.google.android.setupwizard.partner", 0);
+        assertTrue("Clony must not claim Google's SetupWizard authority",
+                provider == null || !context.getPackageName().equals(provider.packageName));
     }
 
     @Test public void clipboardRewritesCallerWithoutChangingAttributionOrPayload() {
@@ -272,6 +267,34 @@ public class AuthenticationRuntimeRegressionTest {
                 .shouldReturnEmptyVirtualRestrictions("com.google.android.gms", "com.google.android.gms"));
         assertFalse(top.niunaijun.blackbox.fake.service.IUserManagerProxy
                 .shouldReturnEmptyVirtualRestrictions("com.example.other", "com.google.android.gms"));
+    }
+
+    @Test public void googleAccountIntroSeesItsVirtualUserAsMainUser() {
+        assertTrue(top.niunaijun.blackbox.fake.service.IUserManagerProxy
+                .shouldReportMainUser("com.google.android.gms"));
+        assertFalse(top.niunaijun.blackbox.fake.service.IUserManagerProxy
+                .shouldReportMainUser("com.google.android.gsf"));
+        assertFalse(top.niunaijun.blackbox.fake.service.IUserManagerProxy
+                .shouldReportMainUser("com.example.other"));
+    }
+
+    @Test public void googleAccountIntroKeepsItsTrustedVirtualLauncherIdentity() {
+        android.content.pm.ActivityInfo accountIntro = new android.content.pm.ActivityInfo();
+        accountIntro.packageName = "com.google.android.gms";
+        accountIntro.name = "com.google.android.gms.auth.uiflows.addaccount.AccountIntroActivity";
+        assertEquals("com.google.android.gms",
+                top.niunaijun.blackbox.core.system.am.ActivityStack
+                        .fallbackCallingPackage(accountIntro, "com.tikviral"));
+        assertEquals("com.google.android.gms",
+                top.niunaijun.blackbox.core.system.am.ActivityStack
+                        .fallbackCallingPackage("com.google.android.gms",
+                                "com.google.android.gms.auth.uiflows.addaccount.AccountIntroActivity",
+                                "com.tikviral"));
+
+        accountIntro.name = "com.google.android.gms.auth.uiflows.other.OtherActivity";
+        assertEquals("com.tikviral",
+                top.niunaijun.blackbox.core.system.am.ActivityStack
+                        .fallbackCallingPackage(accountIntro, "com.tikviral"));
     }
 
     @Test public void packageUidLookupUsesTheVirtualApplicationInfoUid() {
@@ -544,22 +567,34 @@ public class AuthenticationRuntimeRegressionTest {
         }
     }
 
-    @Test public void virtualGoogleCheckinStartReturnsResolvedService() {
-        int userId = top.niunaijun.blackbox.core.GmsCore.GOOGLE_RUNTIME_USER_ID;
-        top.niunaijun.blackbox.entity.pm.InstallResult install = BlackBoxCore.get()
-                .installGoogleSignInServices(userId);
-        assertTrue("Google runtime must be installed before checking preflight dispatch",
-                install.success);
+    @Test public void googleCheckinUsesPersistentRuntimeAcrossCloneUsers() {
+        int callerUserId = 2;
+        int runtimeUserId = top.niunaijun.blackbox.core.GmsCore.GOOGLE_RUNTIME_USER_ID;
         Intent checkinIntent = new Intent(
                 "com.google.android.gms.checkin.CHECKIN_START_ACTION")
                 .setClassName(top.niunaijun.blackbox.core.GmsCore.GMS_PKG,
                         top.niunaijun.blackbox.core.GmsCore.GMS_PKG
                                 + ".chimera.GmsIntentOperationService");
+        assertEquals("Google check-in is shared device state", runtimeUserId,
+                IActivityManagerProxy.StartService.resolveServiceUserId(checkinIntent,
+                        top.niunaijun.blackbox.core.GmsCore.GMS_PKG, callerUserId));
+        assertEquals("Non-check-in services remain in the owning clone", callerUserId,
+                IActivityManagerProxy.StartService.resolveServiceUserId(
+                        new Intent("com.google.android.gms.other.ACTION"),
+                        top.niunaijun.blackbox.core.GmsCore.GMS_PKG, callerUserId));
+        assertEquals("Only GMS may use the shared check-in runtime", callerUserId,
+                IActivityManagerProxy.StartService.resolveServiceUserId(checkinIntent,
+                        "com.example.other", callerUserId));
+
+        top.niunaijun.blackbox.entity.pm.InstallResult install = BlackBoxCore.get()
+                .installGoogleSignInServices(runtimeUserId);
+        assertTrue("Google runtime must be installed before checking preflight dispatch",
+                install.success);
         ResolveInfo checkinService = BlackBoxCore.getBPackageManager()
-                .resolveService(checkinIntent, 0, null, userId);
+                .resolveService(checkinIntent, 0, null, runtimeUserId);
         assertNotNull("Google account preflight needs the virtual check-in service", checkinService);
         ComponentName startedCheckin = BlackBoxCore.getBActivityManager()
-                .startService(checkinIntent, null, false, userId);
+                .startService(checkinIntent, null, false, runtimeUserId);
         assertEquals("Virtual startService must return the component GMS started",
                 new ComponentName(checkinService.serviceInfo.packageName,
                         checkinService.serviceInfo.name), startedCheckin);

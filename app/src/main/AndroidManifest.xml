@@ -85,13 +85,6 @@
                 android:resource="@xml/launcher_file_paths" />
         </provider>
 
-        <!-- Enabled at runtime only when the device has no SetupWizard partner provider. -->
-        <provider
-            android:name=".SetupWizardPartnerProvider"
-            android:authorities="com.google.android.setupwizard.partner"
-            android:enabled="false"
-            android:exported="true" />
-
         <activity
             android:name="top.niunaijun.blackbox.app.VirtualAccountChooserActivity"
             android:excludeFromRecents="true"

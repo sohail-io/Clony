@@ -95,8 +95,9 @@ public class IAccountManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return BAccountManager.get().getAccountsByTypeForPackage(
+            Account[] accounts = BAccountManager.get().getAccountsByTypeForPackage(
                     (String) args[0], (String) args[1]);
+            return accounts;
         }
     }
 
@@ -116,26 +117,24 @@ public class IAccountManagerProxy extends BinderInvocationStub {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             String accountType = (String) args[1];
-            String[] features = (String[]) args[2];
             if ("com.google.android.gm".equals(BActivityThread.getAppPackageName())
-                    && "com.google".equals(accountType)
-                    && features != null) {
-                // The cloned GMS authenticator can report a valid mail account as
-                // ineligible for Gmail renaming. Keep that optional capability from
-                // hiding the account in Gmail's setup lookup; Gmail can still query
-                // rename eligibility separately when it needs that operation.
-                ArrayList<String> compatibleFeatures = new ArrayList<>();
-                for (String feature : features) {
-                    if (!"service_gmailrenameeligible".equals(feature)) {
-                        compatibleFeatures.add(feature);
-                    }
-                }
-                if (compatibleFeatures.size() != features.length) {
-                    features = compatibleFeatures.toArray(new String[0]);
-                }
+                    && "com.google".equals(accountType)) {
+                // Gmail's virtual GMS authenticator does not advertise the mail
+                // feature reliably. Return visible Google accounts directly so the
+                // setup screen can continue with an account that was already saved.
+                Account[] accounts = BAccountManager.get().getAccountsByTypeForPackage(
+                        accountType, BActivityThread.getAppPackageName());
+                Slog.i(TAG, "gmail_account_lookup method=getAccountsByFeatures userId="
+                        + BActivityThread.getUserId() + " count="
+                        + (accounts == null ? 0 : accounts.length));
+                Bundle result = new Bundle();
+                result.putParcelableArray(AccountManager.KEY_ACCOUNTS,
+                        accounts == null ? new Account[0] : accounts);
+                ((IAccountManagerResponse) args[0]).onResult(result);
+                return 0;
             }
             BAccountManager.get().getAccountsByFeatures((IAccountManagerResponse) args[0],
-                    accountType, features);
+                    accountType, (String[]) args[2]);
             return 0;
         }
     }
@@ -149,6 +148,40 @@ public class IAccountManagerProxy extends BinderInvocationStub {
             String[] features = (String[]) args[2];
             if (response == null) throw new IllegalArgumentException("response is null");
             if (requestedAccount == null) throw new IllegalArgumentException("account is null");
+
+            if ("com.google.android.gm".equals(BActivityThread.getAppPackageName())
+                    && "com.google".equals(requestedAccount.type) && features != null) {
+                ArrayList<String> compatibleFeatures = new ArrayList<>();
+                for (String feature : features) {
+                    if (!"service_gmailrenameeligible".equals(feature)
+                            && !"service_mail".equals(feature)) {
+                        compatibleFeatures.add(feature);
+                    }
+                }
+                if (compatibleFeatures.size() != features.length) {
+                    features = compatibleFeatures.toArray(new String[0]);
+                    if (features.length == 0) {
+                        Account[] visibleAccounts = BAccountManager.get()
+                                .getAccountsByTypeForPackage(requestedAccount.type,
+                                        BActivityThread.getAppPackageName());
+                        boolean isVisible = false;
+                        if (visibleAccounts != null) {
+                            for (Account account : visibleAccounts) {
+                                if (requestedAccount.equals(account)) {
+                                    isVisible = true;
+                                    break;
+                                }
+                            }
+                        }
+                        Bundle featureResult = new Bundle();
+                        featureResult.putBoolean(AccountManager.KEY_BOOLEAN_RESULT, isVisible);
+                        Slog.i(TAG, "gmail_account_lookup method=hasFeatures userId="
+                                + BActivityThread.getUserId() + " visible=" + isVisible);
+                        response.onResult(featureResult);
+                        return 0;
+                    }
+                }
+            }
 
             // Calling the host AccountManager here fails AppOps package checks because
             // cloned apps share the host UID. Resolve the feature check through the
@@ -186,7 +219,13 @@ public class IAccountManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return BAccountManager.get().getAccountsAsUser((String) args[0]);
+            Account[] accounts = BAccountManager.get().getAccountsAsUser((String) args[0]);
+            if ("com.google.android.gm".equals(BActivityThread.getAppPackageName())) {
+                Slog.i(TAG, "gmail_account_lookup method=getAccountsAsUser userId="
+                        + BActivityThread.getUserId() + " type=" + args[0] + " count="
+                        + (accounts == null ? 0 : accounts.length));
+            }
+            return accounts;
         }
     }
 

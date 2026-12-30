@@ -350,6 +350,7 @@ public final class VirtualDeviceIdentity {
             case "bd": callingCode = "880"; nationalNumberLength = 10; break;
             case "br": callingCode = "55"; nationalNumberLength = 11; break;
             case "ca": callingCode = "1"; nationalNumberLength = 10; break;
+            case "ch": callingCode = "41"; nationalNumberLength = 9; break;
             case "cn": callingCode = "86"; nationalNumberLength = 11; break;
             case "co": callingCode = "57"; nationalNumberLength = 10; break;
             case "dz": callingCode = "213"; nationalNumberLength = 9; break;

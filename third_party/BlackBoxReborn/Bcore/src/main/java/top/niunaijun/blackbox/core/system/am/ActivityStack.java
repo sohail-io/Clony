@@ -59,6 +59,7 @@ public class ActivityStack {
     private final Map<IBinder, Intent> mActivityIntents = new ConcurrentHashMap<>();
 
     private static final String CHROME_PACKAGE = "com.android.chrome";
+    private static final String GOOGLE_SERVICES_PACKAGE = "com.google.android.gms";
     // Reopen Chrome in the same finish transaction window. A longer delay exposes
     // the host task between Chrome's first-run screen and its browser activity.
     private static final long CHROME_FIRST_RUN_RECOVERY_DELAY_MS = 0L;
@@ -1010,9 +1011,34 @@ public class ActivityStack {
                 if (resultTo != null) {
                     return resultTo.info.packageName;
                 }
+                String fallbackPackage = fallbackCallingPackage(activityRecordByToken.info,
+                        BlackBoxCore.getHostPkg());
+                if (GOOGLE_SERVICES_PACKAGE.equals(fallbackPackage)) {
+                    Slog.i(TAG, "google_account_launcher_identity target="
+                            + ComponentUtils.toComponentName(activityRecordByToken.info)
+                            + " result=" + fallbackPackage);
+                }
+                return fallbackPackage;
             }
             return BlackBoxCore.getHostPkg();
         }
+    }
+
+    public static String fallbackCallingPackage(ActivityInfo target, String hostPackage) {
+        return fallbackCallingPackage(target == null ? null : target.packageName,
+                target == null ? null : target.name, hostPackage);
+    }
+
+    public static String fallbackCallingPackage(String targetPackage, String targetClass,
+                                                String hostPackage) {
+        if (GOOGLE_SERVICES_PACKAGE.equals(targetPackage)
+                && targetClass != null && targetClass.contains(".auth.uiflows.addaccount.")) {
+            // The authenticator launches its own trusted account UI through a PendingIntent.
+            // Android sees Clony's host package as the launcher, which makes GMS discard
+            // privileged AccountIntro extras before the sign-in screen can initialize.
+            return GOOGLE_SERVICES_PACKAGE;
+        }
+        return hostPackage;
     }
 
     public ComponentName getCallingActivity(IBinder token, int userId) {
