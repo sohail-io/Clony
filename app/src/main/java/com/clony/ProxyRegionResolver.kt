@@ -196,6 +196,69 @@ internal object ProxyRegionResolver {
         throw lastError ?: IOException("The proxy host has no reachable address.")
     }
 
+    /** A unique hostname makes the proxy's recursive resolver visible to the test service.
+     * Never resolve the probe on the phone or substitute the proxy exit country. */
+    suspend fun detectDnsCountry(config: CloneProxyConfig): String? {
+        if (config.type !in 1..2) return null
+        val trace = java.util.UUID.randomUUID().toString()
+        val service = "bash.ws"
+        val addresses = InetAddress.getAllByName(config.resolvedHost.ifEmpty { config.host })
+        for (address in addresses) {
+            fun <T> throughProxy(host: String, block: (Socket) -> T): T {
+                return Socket(java.net.Proxy.NO_PROXY).use { socket ->
+                    socket.connect(InetSocketAddress(address, config.port), 5000)
+                    socket.soTimeout = 6000
+                    if (config.type == 1) connectSocks5(socket, config, trace, host, 443, "dns_stage")
+                    else connectHttp(socket, config, trace, host, 443, "dns_stage")
+                    block(socket)
+                }
+            }
+            fun fetch(path: String): String = throughProxy(service) { socket ->
+                val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                (factory.createSocket(socket, service, 443, true) as SSLSocket).use { tls ->
+                    tls.soTimeout = 6000
+                    tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                    tls.startHandshake()
+                    val request = "GET $path HTTP/1.1\r\nHost: $service\r\n" +
+                        "Accept-Encoding: identity\r\nConnection: close\r\n\r\n"
+                    tls.outputStream.write(request.toByteArray(StandardCharsets.US_ASCII))
+                    tls.outputStream.flush()
+                    val response = readHttpResponse(tls.inputStream.buffered())
+                    if (response.status != 200) throw IOException("DNS service unavailable")
+                    String(response.body, StandardCharsets.UTF_8).trim()
+                }
+            }
+            try {
+                val id = fetch("/id")
+                if (!id.matches(Regex("[A-Za-z0-9-]{1,63}"))) return null
+                try {
+                    throughProxy("1.$id.$service") { Unit }
+                } catch (_: IOException) {
+                    // A resolved probe need not accept a TCP connection.
+                }
+                repeat(2) { attempt ->
+                    kotlinx.coroutines.delay(if (attempt == 0) 600L else 1200L)
+                    val records = org.json.JSONArray(fetch("/dnsleak/test/$id?json=2"))
+                    val names = linkedSetOf<String>()
+                    for (i in 0 until records.length()) {
+                        val row = records.optJSONObject(i) ?: continue
+                        if (row.optString("type") != "dns") continue
+                        val name = (row.opt("country_name") as? String)?.trim() ?: continue
+                        if (name.isNotBlank() && name.length <= 80 && name.none { it.isISOControl() }) {
+                            names.add(name)
+                        }
+                    }
+                    if (names.isNotEmpty()) return names.joinToString(", ")
+                }
+            } catch (_: IOException) {
+                continue
+            } catch (_: org.json.JSONException) {
+                return null
+            }
+        }
+        return null
+    }
+
     private fun connectSocks5(
         socket: Socket,
         config: CloneProxyConfig,

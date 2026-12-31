@@ -269,6 +269,31 @@ fun NekoBoxTabScreen(
         }
     }
 
+    var dnsCountries by remember(profiles, refreshRevision) { mutableStateOf(emptyMap<Long, String?>()) }
+    LaunchedEffect(profiles, activityResumed, refreshRevision) {
+        if (!activityResumed) return@LaunchedEffect
+        val limit = Semaphore(3)
+        profiles.filter { it.id !in dnsCountries }.forEach { profile ->
+            launch {
+                val config = runCatching { profile.toCloneProxyConfig() }.getOrNull()
+                val country = config?.let {
+                    limit.withPermit {
+                        withContext(Dispatchers.IO) {
+                            try {
+                                ProxyRegionResolver.detectDnsCountry(it)
+                            } catch (_: IOException) {
+                                null
+                            } catch (_: SecurityException) {
+                                null
+                            }
+                        }
+                    }
+                }
+                dnsCountries = dnsCountries + (profile.id to country)
+            }
+        }
+    }
+
     val startService = rememberLauncherForActivityResult(
         contract = VpnRequestActivity.StartService()
     ) { permissionDenied ->
@@ -531,6 +556,16 @@ fun NekoBoxTabScreen(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            val dns = dnsCountries[profile.id]
+                                            val dnsLabel = dns ?: if (profile.id in dnsCountries) "Unavailable" else "Checking…"
+                                            Text(
+                                                "DNS : $dnsLabel",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (dns != null) ProxyCountryGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (isSelected && serviceState.connected) {
+                                                ProxyPrivacyIndex(profile, refreshRevision)
+                                            }
                                         }
                                         val country = countries[profile.id]
                                         Text(
