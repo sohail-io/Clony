@@ -69,7 +69,51 @@ public final class VirtualDeviceIdentity {
     /** Returns a stable clone-scoped serial number, unless Build Props supplies one. */
     public static String getSerial(Context context, String packageName, int userId) {
         byte[] digest = derive(context, packageName, userId, "serial");
-        return digest == null ? null : toHex(digest, 6).toUpperCase(java.util.Locale.ROOT);
+        return digest == null ? null : uniqueSerial(context, packageName, userId,
+                toHex(digest, 6).toUpperCase(java.util.Locale.ROOT));
+    }
+
+    // Profile templates may be applied to several users in a single batch. Reserve
+    // their serials in the same namespace as the automatic Build.SERIAL fallback.
+    public static String uniqueSerial(Context context, String pkg, int user, String requested) {
+        if (requested == null || requested.isEmpty()) return null;
+        synchronized (ANDROID_ID_LOCK) {
+            try {
+                File dir = context.getNoBackupFilesDir();
+                if (dir == null || (!dir.isDirectory() && !dir.mkdirs())) return null;
+                String owner = androidIdFile(dir, pkg, user).getName() + ":";
+                try (RandomAccessFile lock = new RandomAccessFile(new File(dir, ANDROID_ID_LOCK_FILE_NAME), "rw");
+                     FileLock ignored = lock.getChannel().lock()) {
+                    IdRegistry registry = new IdRegistry(dir, "virtual-serial-claims");
+                    String key = owner + requested;
+                    String saved = registry.entries.getProperty(key);
+                    if (saved != null) return saved;
+                    Set<String> taken = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+                    for (String other : registry.entries.stringPropertyNames()) {
+                        String value = registry.entries.getProperty(other);
+                        if (!other.startsWith(owner)) taken.add(value);
+                        else if (value.equals(requested)) return value;
+                    }
+                    String result = requested;
+                    if (taken.contains(result)) {
+                        SecureRandom random = new SecureRandom();
+                        byte[] bytes = new byte[requested.length() == 12 ? 6 : 8];
+                        do {
+                            random.nextBytes(bytes);
+                            result = toHex(bytes, bytes.length).toUpperCase(java.util.Locale.ROOT);
+                        } while (taken.contains(result));
+                    }
+                    registry.entries.setProperty(key, result);
+                    registry.dirty = true;
+                    registry.save();
+                    return result;
+                }
+            } catch (IOException | GeneralSecurityException | SecurityException | IllegalArgumentException
+                    | java.nio.channels.OverlappingFileLockException error) {
+                Slog.w(TAG, "Could not reserve clone serial: " + error.getClass().getSimpleName());
+                return null;
+            }
+        }
     }
 
     /** Creates a fresh random Android ID at clone creation, replacing any stale value. */
@@ -130,6 +174,9 @@ public final class VirtualDeviceIdentity {
                         // Remove the pre-signer-scoped value for this package too, so a
                         // deleted virtual user cannot restore it on a later lookup.
                         new AtomicFile(androidIdFile(directory, packageName, userId)).delete();
+                        IdRegistry serials = new IdRegistry(directory, "virtual-serial-claims");
+                        serials.release(androidIdFile(directory, packageName, userId).getName() + ":");
+                        serials.save();
                     }
                 }
                 return true;
@@ -158,16 +205,17 @@ public final class VirtualDeviceIdentity {
                 FileChannel channel = lockFile.getChannel();
                 try (FileLock ignored = channel.lock()) {
                     AtomicFile atomicFile = new AtomicFile(androidIdPath);
+                    File legacyPath = androidIdFile(directory, packageName, userId);
+                    Set<String> taken = otherAndroidIds(directory, androidIdPath, legacyPath);
                     if (!forceRandom) {
                         String existing = readAndroidId(atomicFile);
-                        if (isAndroidId(existing)) return existing;
+                        if (isAndroidId(existing) && !taken.contains(existing)) return existing;
 
                         // Preserve IDs written by older builds. When packages share a
                         // signer, the first existing package ID becomes their common ID.
-                        File legacyPath = androidIdFile(directory, packageName, userId);
                         if (!legacyPath.equals(androidIdPath)) {
                             String legacy = readAndroidId(new AtomicFile(legacyPath));
-                            if (isAndroidId(legacy)) {
+                            if (isAndroidId(legacy) && !taken.contains(legacy)) {
                                 writeAndroidId(atomicFile, legacy);
                                 return legacy;
                             }
@@ -181,10 +229,13 @@ public final class VirtualDeviceIdentity {
                             generated = toHex(legacyDigest, ANDROID_ID_LENGTH / 2);
                         }
                     }
-                    if (generated == null) {
+                    if (generated == null || taken.contains(generated)) {
                         byte[] randomBytes = new byte[ANDROID_ID_LENGTH / 2];
-                        new SecureRandom().nextBytes(randomBytes);
-                        generated = toHex(randomBytes, randomBytes.length);
+                        SecureRandom random = new SecureRandom();
+                        do {
+                            random.nextBytes(randomBytes);
+                            generated = toHex(randomBytes, randomBytes.length);
+                        } while (taken.contains(generated));
                     }
                     writeAndroidId(atomicFile, generated);
                     return generated;
@@ -269,6 +320,23 @@ public final class VirtualDeviceIdentity {
         } catch (FileNotFoundException missing) {
             return null;
         }
+    }
+
+    // Called only under the Android ID file lock, including during legacy migration.
+    private static Set<String> otherAndroidIds(File directory, File own, File legacy) throws IOException {
+        String[] names = directory.list();
+        if (names == null) throw new IOException("Cannot enumerate clone IDs");
+        Set<String> used = new java.util.HashSet<>();
+        for (String name : names) {
+            if (!name.startsWith(ANDROID_ID_FILE_PREFIX)) continue;
+            if (name.endsWith(".bak")) name = name.substring(0, name.length() - 4);
+            if (name.length() != ANDROID_ID_FILE_PREFIX.length() + 64) continue;
+            File path = new File(directory, name);
+            if (path.equals(own) || path.equals(legacy)) continue;
+            String value = readAndroidId(new AtomicFile(path));
+            if (isAndroidId(value)) used.add(value);
+        }
+        return used;
     }
 
     private static boolean isAndroidId(String value) {
@@ -359,7 +427,11 @@ public final class VirtualDeviceIdentity {
         boolean dirty;
 
         IdRegistry(File directory) throws IOException {
-            File path = new File(directory, "virtual-telephony-claims");
+            this(directory, "virtual-telephony-claims");
+        }
+
+        IdRegistry(File directory, String name) throws IOException {
+            File path = new File(directory, name);
             file = new AtomicFile(path);
             try (FileInputStream input = file.openRead()) {
                 entries.load(input);

@@ -3,6 +3,7 @@ package top.niunaijun.blackbox.core;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
+import top.niunaijun.blackbox.fake.service.VirtualDeviceIdentity;
 
 /** Stores build-property overrides for a clone and the next copies of an app. */
 public final class CloneBuildPropsStore {
@@ -84,7 +85,13 @@ public final class CloneBuildPropsStore {
         if (context == null || packageName == null || packageName.isEmpty() || userId < 0) {
             return emptyValues();
         }
-        return readValues(context, cloneKey(packageName, userId));
+        String[] values = readValues(context, cloneKey(packageName, userId));
+        // Older copies can have the same profile serial stored in their overrides.
+        if (!values[SERIAL].isEmpty()) {
+            values[SERIAL] = VirtualDeviceIdentity.uniqueSerial(context, packageName, userId, values[SERIAL]);
+            if (values[SERIAL] == null) values[SERIAL] = "";
+        }
+        return values;
     }
 
     public static String[] readTemplate(Context context, String packageName) {
@@ -94,10 +101,17 @@ public final class CloneBuildPropsStore {
         return readValues(context, templateKey(packageName));
     }
 
+    private static final int SERIAL = java.util.Arrays.asList(PROPERTY_NAMES).indexOf("serial");
+
     public static boolean write(Context context, String packageName, int userId, String[] values) {
         if (context == null || packageName == null || packageName.isEmpty() || userId < 0
                 || !isValid(values)) {
             return false;
+        }
+        if (values[SERIAL] != null && !values[SERIAL].trim().isEmpty()) {
+            values = values.clone();
+            values[SERIAL] = VirtualDeviceIdentity.uniqueSerial(context, packageName, userId, values[SERIAL].trim());
+            if (values[SERIAL] == null) return false;
         }
         return writeValues(context, cloneKey(packageName, userId), values);
     }
