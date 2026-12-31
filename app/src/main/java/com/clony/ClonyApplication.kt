@@ -532,6 +532,7 @@ class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
     override fun onCreate() {
         super.onCreate()
         if (isHostMainProcess()) {
+            top.niunaijun.blackbox.core.CloneNetworkIdentityStore.repairDuplicateLines(this)
             DataStore.appTheme = Theme.BLACK
             DataStore.nightTheme = 1
             Theme.currentNightMode = 1
