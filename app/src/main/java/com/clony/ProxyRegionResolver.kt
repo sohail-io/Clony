@@ -259,6 +259,15 @@ internal object ProxyRegionResolver {
         return null
     }
 
+    internal fun connectPrivacyTunnel(socket: Socket, config: CloneProxyConfig, host: String) {
+        val trace = java.util.UUID.randomUUID().toString()
+        when (config.type) {
+            1 -> connectSocks5(socket, config, trace, host, 443, "privacy_stage")
+            2 -> connectHttp(socket, config, trace, host, 443, "privacy_stage")
+            else -> throw IOException("Unsupported proxy")
+        }
+    }
+
     private fun connectSocks5(
         socket: Socket,
         config: CloneProxyConfig,

@@ -294,6 +294,17 @@ fun NekoBoxTabScreen(
         }
     }
 
+    var privacyScores by remember(profiles, refreshRevision) { mutableStateOf(emptyMap<Long, Int?>()) }
+    LaunchedEffect(profiles, activityResumed, refreshRevision) {
+        if (!activityResumed) return@LaunchedEffect
+        // The test WebView has one proxy at a time. Never mix two profiles' requests.
+        profiles.filter { it.id !in privacyScores }.forEach { profile ->
+            val config = runCatching { profile.toCloneProxyConfig() }.getOrNull()
+            val score = config?.let { checkPrivacyIndex(activity.applicationContext, it) }
+            privacyScores = privacyScores + (profile.id to score)
+        }
+    }
+
     val startService = rememberLauncherForActivityResult(
         contract = VpnRequestActivity.StartService()
     ) { permissionDenied ->
@@ -563,8 +574,19 @@ fun NekoBoxTabScreen(
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = if (dns != null) ProxyCountryGreen else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
+                                            val score = privacyScores[profile.id]
+                                            val checking = profile.id !in privacyScores
                                             if (isSelected && serviceState.connected) {
-                                                ProxyPrivacyIndex(profile, refreshRevision)
+                                                ProxyPrivacyIndex(profile, refreshRevision, score, checking)
+                                            } else {
+                                                val value = score?.let { "$it%" }
+                                                    ?: if (checking) "Checking…" else "Unavailable"
+                                                Text(
+                                                    "Privacy Index : $value",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (score != null) ProxyCountryGreen
+                                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
                                             }
                                         }
                                         val country = countries[profile.id]

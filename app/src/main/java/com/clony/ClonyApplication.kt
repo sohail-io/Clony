@@ -336,6 +336,8 @@ internal fun isTikTokWebViewProcess(packageName: String?, processName: String?):
 class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
+        // This browser is a host diagnostic, never a virtual app process.
+        if (process == base.packageName + ":privacy_check") return
         val runtime = BlackBoxCore.get()
         runtime.onBeforeMainApplicationAttach(this, base)
         runtime.doAttachBaseContext(base, object : ClientConfiguration() {
@@ -531,6 +533,7 @@ class ClonyApplication : io.nekohasekai.sagernet.SagerNet() {
 
     override fun onCreate() {
         super.onCreate()
+        if (process == packageName + ":privacy_check") return
         if (isHostMainProcess()) {
             top.niunaijun.blackbox.core.CloneNetworkIdentityStore.repairDuplicateLines(this)
             DataStore.appTheme = Theme.BLACK

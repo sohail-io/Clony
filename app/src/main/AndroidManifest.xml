@@ -61,6 +61,7 @@
         <activity android:name=".BatteryDiagnosticsActivity" android:exported="false" android:theme="@style/Theme.Clony" />
 
         <service android:name=".MockGpsService" android:exported="false" />
+        <service android:name=".PrivacyCheckService" android:exported="false" android:process=":privacy_check" />
 
         <activity
             android:name=".CloneShortcutActivity"

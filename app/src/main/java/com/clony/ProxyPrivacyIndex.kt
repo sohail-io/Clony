@@ -24,16 +24,64 @@ import kotlinx.coroutines.withContext
 import org.json.JSONTokener
 import java.util.UUID
 
-// IP8 tests browser properties too. A disconnected profile has no browser score.
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import top.niunaijun.blackbox.core.network.CloneProxyConfig
+
+// Credentials travel only over the private binder, never in a URL, log or WebView.
+internal suspend fun checkPrivacyIndex(context: Context, config: CloneProxyConfig): Int? {
+    val result = CompletableDeferred<Int?>()
+    val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            if (!result.isActive) return
+            val request = Message.obtain().apply {
+                data.putInt("type", config.type)
+                data.putString("host", config.resolvedHost.ifBlank { config.host })
+                data.putInt("port", config.port)
+                data.putString("user", config.username)
+                data.putString("password", config.password)
+                replyTo = Messenger(Handler(Looper.getMainLooper()) {
+                    result.complete(it.arg1.takeIf { score -> score in 0..100 })
+                    true
+                })
+            }
+            runCatching { Messenger(binder).send(request) }.onFailure { result.complete(null) }
+        }
+        override fun onServiceDisconnected(name: ComponentName) { result.complete(null) }
+        override fun onBindingDied(name: ComponentName) { result.complete(null) }
+        override fun onNullBinding(name: ComponentName) { result.complete(null) }
+    }
+    val bound = runCatching {
+        context.bindService(Intent(context, PrivacyCheckService::class.java), connection, Context.BIND_AUTO_CREATE)
+    }.getOrDefault(false)
+    if (!bound) return null
+    return try {
+        withTimeoutOrNull(55_000) { result.await() }
+    } finally {
+        result.cancel()
+        context.unbindService(connection)
+    }
+}
+
 @Composable
-internal fun ProxyPrivacyIndex(profile: ProxyEntity, revision: Int) {
+internal fun ProxyPrivacyIndex(profile: ProxyEntity, revision: Int, automaticScore: Int?, checking: Boolean) {
     var open by remember(profile, revision) { mutableStateOf(false) }
     var score by remember(profile, revision) { mutableStateOf<Int?>(null) }
+    val displayed = score ?: automaticScore
     Text(
-        "Privacy Index : " + (score?.let { "$it%" } ?: "Check on IP8"),
+        "Privacy Index : " + (displayed?.let { "$it%" } ?: if (checking) "Checking…" else "Check on IP8"),
         modifier = Modifier.clickable { score = null; open = true },
         style = MaterialTheme.typography.bodySmall,
-        color = if (score == null) MaterialTheme.colorScheme.primary else ProxyCountryGreen
+        color = if (displayed == null) MaterialTheme.colorScheme.primary else ProxyCountryGreen
     )
     if (!open) return
     var expected by remember { mutableStateOf<String?>(null) }
