@@ -2956,20 +2956,22 @@ private fun AppGridTile(
                 )
             )
             publicIpv4.takeIf(String::isNotBlank)?.let { ipv4 ->
+                val ipColor = if (proxyApplied) Color.Cyan else MaterialTheme.colorScheme.onSurfaceVariant
                 Text(
                     ipv4Label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = ipColor,
                     maxLines = 1
                 )
                 Text(
                     ipv4,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = ipColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            app.virtualUserId?.let { CloneInfoRows(app.packageName, it, isBusy) }
         }
         }
     }

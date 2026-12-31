@@ -386,6 +386,11 @@ public final class VirtualDeviceIdentity {
         byte[] digest = derive(
                 context, packageName, userId, "sim_profile_phone_" + normalizedCountry);
         if (digest == null || nationalNumberLength <= 0) return null;
+        if ("sg".equals(normalizedCountry)) {
+            // Keep the clone's seven-digit suffix and any existing 8 or 9 prefix.
+            char firstDigit = (digest[0] & 1) == 0 ? '8' : '9';
+            return "+" + callingCode + firstDigit + toDigits(digest, nationalNumberLength).substring(1);
+        }
         return "+" + callingCode + toDigits(digest, nationalNumberLength);
     }
 

@@ -26,8 +26,8 @@ android {
         // BlackBox relies on reflection access that Android restricts for newer targets.
         // This is suitable for sideloaded research builds, but not current Play publishing.
         targetSdk = 28
-        versionCode = 13
-        versionName = "1.1.2"
+        versionCode = 16
+        versionName = "1.1.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
