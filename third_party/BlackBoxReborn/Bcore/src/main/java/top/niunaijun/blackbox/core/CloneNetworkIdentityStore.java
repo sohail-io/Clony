@@ -95,6 +95,19 @@ public final class CloneNetworkIdentityStore {
     private static final String CLONE_PREFIX = KEY_PREFIX + "clone:";
     private static final String PHONE = "simPhoneNumber";
 
+    /** Exclude explicit SIM serials from automatic allocation without editing them. */
+    public static Set<String> configuredIccids(Context context) {
+        Set<String> values = new HashSet<>();
+        for (Map.Entry<String, ?> entry : preferences(context).getAll().entrySet()) {
+            if (entry.getKey().startsWith(CLONE_PREFIX) && entry.getKey().endsWith(":simIccid")
+                    && entry.getValue() instanceof String) {
+                String value = ((String) entry.getValue()).trim();
+                if (!value.isEmpty()) values.add(value);
+            }
+        }
+        return values;
+    }
+
     /** Read-only for previews. Compare complete international numbers across shared calling plans. */
     public static synchronized String availablePhoneNumber(Context context, String pkg, int userId,
             String country, IntFunction<String> generate) {

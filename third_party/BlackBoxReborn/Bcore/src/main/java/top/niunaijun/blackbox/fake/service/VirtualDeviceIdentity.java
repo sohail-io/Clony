@@ -23,6 +23,9 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.Arrays;
+import java.util.Properties;
+import java.util.Set;
+import java.util.Collections;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -299,7 +302,11 @@ public final class VirtualDeviceIdentity {
         if ("imei".equals(identifierKind) || "device_id".equals(identifierKind)
                 || "imsi".equals(identifierKind)) {
             TelephonyIds ids = readTelephonyIds(context, packageName, userId);
-            if (ids != null) return "imsi".equals(identifierKind) ? ids.imsi : ids.imei;
+            if (ids != null) {
+                boolean subscriber = "imsi".equals(identifierKind);
+                return reserveId(context, packageName, userId, subscriber ? "imsi" : "imei",
+                        subscriber ? ids.imsi : ids.imei, 1, !subscriber);
+            }
         }
 
         byte[] digest = derive(context, packageName, userId, identifierKind);
@@ -311,7 +318,11 @@ public final class VirtualDeviceIdentity {
 
         String digits = toDigits(digest, 15);
         if ("imei".equals(identifierKind) || "device_id".equals(identifierKind)) {
-            return withLuhnCheckDigit(digits.substring(0, 14));
+            return reserveId(context, packageName, userId, identifierKind,
+                    withLuhnCheckDigit(digits.substring(0, 14)), 1, true);
+        }
+        if ("imsi".equals(identifierKind)) {
+            return reserveId(context, packageName, userId, "imsi", digits, 1, false);
         }
         return digits;
     }
@@ -323,7 +334,8 @@ public final class VirtualDeviceIdentity {
         int suffixLength = 15 - operatorCode.length();
         byte[] digest = derive(context, packageName, userId, "sim_profile_imsi_" + operatorCode);
         if (digest == null) return null;
-        return operatorCode + toDigits(digest, suffixLength);
+        return reserveId(context, packageName, userId, "imsi:" + operatorCode,
+                operatorCode + toDigits(digest, suffixLength), operatorCode.length(), false);
     }
 
     /** Returns a stable synthetic 20-digit ICCID for a selected SIM profile. */
@@ -335,7 +347,101 @@ public final class VirtualDeviceIdentity {
         int suffixLength = bodyLength - prefix.length();
         byte[] digest = derive(context, packageName, userId, "sim_profile_iccid_" + operatorCode);
         if (digest == null || suffixLength <= 0) return null;
-        return withLuhnCheckDigit(prefix + toDigits(digest, suffixLength));
+        return reserveId(context, packageName, userId, "iccid:" + operatorCode,
+                withLuhnCheckDigit(prefix + toDigits(digest, suffixLength)), prefix.length(), true);
+    }
+
+    // The same process and file locks protect creation, legacy reads and deletion.
+    // Each key identifies one clone and slot. All slots share the same value space.
+    private static final class IdRegistry {
+        final AtomicFile file;
+        final Properties entries = new Properties();
+        boolean dirty;
+
+        IdRegistry(File directory) throws IOException {
+            File path = new File(directory, "virtual-telephony-claims");
+            file = new AtomicFile(path);
+            try (FileInputStream input = file.openRead()) {
+                entries.load(input);
+            } catch (FileNotFoundException missing) {
+                if (path.exists() || new File(path + ".bak").exists()) throw missing;
+            }
+        }
+
+        String claim(String key, String candidate, int fixed, boolean checked, Set<String> excluded)
+                throws IOException {
+            String saved = entries.getProperty(key);
+            if (saved != null && !excluded.contains(saved)) return saved;
+            // Walk distinct suffixes, retaining leading zeros and the original prefix.
+            int end = candidate.length() - (checked ? 1 : 0);
+            char[] body = candidate.substring(0, end).toCharArray();
+            for (int i = 0; i <= entries.size() + excluded.size(); i++) {
+                if (!entries.containsValue(candidate) && !excluded.contains(candidate)) {
+                    entries.setProperty(key, candidate);
+                    dirty = true;
+                    return candidate;
+                }
+                for (int j = end - 1; j >= fixed; j--) {
+                    if (body[j] != '9') {
+                        body[j]++;
+                        break;
+                    }
+                    body[j] = '0';
+                }
+                candidate = checked ? withLuhnCheckDigit(new String(body)) : new String(body);
+            }
+            throw new IOException("No unused telephony identifier");
+        }
+
+        void release(String owner) {
+            for (String key : entries.stringPropertyNames()) {
+                if (key.startsWith(owner)) {
+                    entries.remove(key);
+                    dirty = true;
+                }
+            }
+        }
+
+        void save() throws IOException {
+            if (!dirty) return;
+            FileOutputStream out = file.startWrite();
+            try {
+                entries.store(out, null);
+            } catch (IOException error) {
+                file.failWrite(out);
+                throw error;
+            }
+            file.finishWrite(out);
+            try (FileInputStream input = file.openRead()) {
+                Properties persisted = new Properties();
+                persisted.load(input);
+                if (!entries.equals(persisted)) throw new IOException("Identifier commit failed");
+            }
+        }
+    }
+
+    private static String reserveId(Context context, String pkg, int user, String slot,
+                                    String candidate, int fixed, boolean checked) {
+        synchronized (TELEPHONY_ID_LOCK) {
+            try {
+                File dir = context.getNoBackupFilesDir();
+                if (dir == null) return null;
+                String owner = telephonyIdFile(dir, pkg, user, TELEPHONY_ID_FILE_PREFIX).getName() + ":";
+                try (RandomAccessFile lock = new RandomAccessFile(new File(dir, TELEPHONY_ID_LOCK_FILE_NAME), "rw");
+                     FileLock ignored = lock.getChannel().lock()) {
+                    IdRegistry registry = new IdRegistry(dir);
+                    Set<String> excluded = slot.startsWith("iccid:")
+                            ? CloneNetworkIdentityStore.configuredIccids(context) : Collections.emptySet();
+                    String value = registry.claim(owner + slot, candidate, fixed, checked, excluded);
+                    registry.save();
+                    return value;
+                }
+            } catch (IOException | GeneralSecurityException | SecurityException | IllegalArgumentException
+                    | java.nio.channels.OverlappingFileLockException error) {
+                Slog.w(TAG, "Could not reserve a clone identifier: " + error.getClass().getSimpleName());
+                return null;
+            }
+        }
     }
 
     /** Returns a stable pseudorandom phone number for one copy and selected country. */
@@ -706,6 +812,13 @@ public final class VirtualDeviceIdentity {
                     FileChannel channel = lockFile.getChannel();
                     try (FileLock ignored = channel.lock()) {
                         TelephonyIds generated = generateTelephonyIds();
+                        IdRegistry registry = new IdRegistry(directory);
+                        String owner = identityPath.getName() + ":";
+                        registry.release(owner);
+                        generated = new TelephonyIds(
+                                registry.claim(owner + "imei", generated.imei, 1, true, Collections.emptySet()),
+                                registry.claim(owner + "imsi", generated.imsi, 1, false, Collections.emptySet()));
+                        registry.save();
                         AtomicFile atomicFile = new AtomicFile(identityPath);
                         FileOutputStream output = atomicFile.startWrite();
                         try {
@@ -747,6 +860,9 @@ public final class VirtualDeviceIdentity {
                     try (FileLock ignored = channel.lock()) {
                         new AtomicFile(currentPath).delete();
                         new AtomicFile(previousPath).delete();
+                        IdRegistry registry = new IdRegistry(directory);
+                        registry.release(currentPath.getName() + ":");
+                        registry.save();
                     }
                 }
                 return true;
