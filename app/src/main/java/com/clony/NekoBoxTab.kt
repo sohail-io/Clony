@@ -269,6 +269,42 @@ fun NekoBoxTabScreen(
         }
     }
 
+    var dnsCountries by remember(profiles, refreshRevision) { mutableStateOf(emptyMap<Long, String?>()) }
+    LaunchedEffect(profiles, activityResumed, refreshRevision) {
+        if (!activityResumed) return@LaunchedEffect
+        val limit = Semaphore(3)
+        profiles.filter { it.id !in dnsCountries }.forEach { profile ->
+            launch {
+                val config = runCatching { profile.toCloneProxyConfig() }.getOrNull()
+                val country = config?.let {
+                    limit.withPermit {
+                        withContext(Dispatchers.IO) {
+                            try {
+                                ProxyRegionResolver.detectDnsCountry(it)
+                            } catch (_: IOException) {
+                                null
+                            } catch (_: SecurityException) {
+                                null
+                            }
+                        }
+                    }
+                }
+                dnsCountries = dnsCountries + (profile.id to country)
+            }
+        }
+    }
+
+    var privacyScores by remember(profiles, refreshRevision) { mutableStateOf(emptyMap<Long, Int?>()) }
+    LaunchedEffect(profiles, activityResumed, refreshRevision) {
+        if (!activityResumed) return@LaunchedEffect
+        // The test WebView has one proxy at a time. Never mix two profiles' requests.
+        profiles.filter { it.id !in privacyScores }.forEach { profile ->
+            val config = runCatching { profile.toCloneProxyConfig() }.getOrNull()
+            val score = config?.let { checkPrivacyIndex(activity.applicationContext, it) }
+            privacyScores = privacyScores + (profile.id to score)
+        }
+    }
+
     val startService = rememberLauncherForActivityResult(
         contract = VpnRequestActivity.StartService()
     ) { permissionDenied ->
@@ -531,6 +567,27 @@ fun NekoBoxTabScreen(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            val dns = dnsCountries[profile.id]
+                                            val dnsLabel = dns ?: if (profile.id in dnsCountries) "Unavailable" else "Checkingâ€¦"
+                                            Text(
+                                                "DNS : $dnsLabel",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (dns != null) ProxyCountryGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            val score = privacyScores[profile.id]
+                                            val checking = profile.id !in privacyScores
+                                            if (isSelected && serviceState.connected) {
+                                                ProxyPrivacyIndex(profile, refreshRevision, score, checking)
+                                            } else {
+                                                val value = score?.let { "$it%" }
+                                                    ?: if (checking) "Checking…" else "Unavailable"
+                                                Text(
+                                                    "Privacy Index : $value",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (score != null) ProxyCountryGreen
+                                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                         val country = countries[profile.id]
                                         Text(

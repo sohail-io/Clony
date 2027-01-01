@@ -247,7 +247,10 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
     }
 
-    public void initProcess(AppConfig appConfig) {
+    // A failed native install may have changed process-wide state. Never reuse it.
+    private boolean proxySetupFailed;
+
+    public boolean initProcess(AppConfig appConfig) {
         synchronized (mConfigLock) {
             if (appConfig == null || appConfig.packageName == null || appConfig.processName == null) {
                 throw new IllegalArgumentException("Missing virtual process configuration");
@@ -259,8 +262,9 @@ public class BActivityThread extends IBActivityThread.Stub {
                 throw new RuntimeException("reject init process: " + appConfig.processName + ", this process is : " + this.mAppConfig.processName);
             }
             if (this.mAppConfig != null) {
-                return;
+                return true;
             }
+            if (proxySetupFailed) return false;
             CloneNetworkIdentityStore.Options feedIdentity = CloneNetworkIdentityStore.read(
                     BlackBoxCore.getContext(), appConfig.packageName, appConfig.userId);
             String simulatedTimeZone = CloneSimTimeZone.apply(feedIdentity);
@@ -295,8 +299,8 @@ public class BActivityThread extends IBActivityThread.Stub {
                             + " userId=" + appConfig.userId
                             + " elapsed_ms=" + (SystemClock.elapsedRealtime() - proxyConfigureStarted)
                             + " endpoint_or_credentials_logged=false", error);
-                    android.os.Process.killProcess(android.os.Process.myPid());
-                    throw new IllegalStateException("Proxy engine initialization failed; direct fallback refused", error);
+                    proxySetupFailed = true;
+                    return false;
                 }
             }
             // These apps use local Android IPC during startup. Their network stacks
@@ -320,15 +324,27 @@ public class BActivityThread extends IBActivityThread.Stub {
             boolean deferProxyHookInstall = Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM
                     && ("com.instagram.android".equals(appConfig.packageName)
                     || "com.facebook.katana".equals(appConfig.packageName));
-            if (!NativeCore.configureProxy(nativeProxyType, nativeProxyHost, nativeProxyPort,
-                    nativeProxyUser, nativeProxyPassword, relayUdp, remoteDnsEnabled,
-                    deferProxyHookInstall)) {
+            int status;
+            try {
+                status = NativeCore.configureProxy(nativeProxyType, nativeProxyHost, nativeProxyPort,
+                        nativeProxyUser, nativeProxyPassword, relayUdp, remoteDnsEnabled,
+                        deferProxyHookInstall,
+                        Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM
+                                && "com.google.android.gms".equals(appConfig.packageName));
+            } catch (RuntimeException | LinkageError failure) {
+                Log.e("ClonyCloneProxy", "event=proxy_configure stage=jni exception="
+                        + failure.getClass().getName());
+                status = -1;
+            }
+            if (status != 0) {
                 android.util.Log.e("ClonyCloneProxy", "event=proxy_configure result=failure"
+                        + (status > 0 ? " native_error=" + status : " stage=jni")
                         + " package=" + appConfig.packageName + " userId=" + appConfig.userId
                         + " elapsed_ms=" + (SystemClock.elapsedRealtime() - proxyConfigureStarted)
                         + " endpoint_or_credentials_logged=false");
-                android.os.Process.killProcess(android.os.Process.myPid());
-                throw new IllegalStateException("Proxy transport initialization failed; direct fallback refused");
+                proxySetupFailed = true;
+                if (nativeProxyType != 0) NekoProxyEngine.stopAfterFailedSetup();
+                return false;
             }
             android.util.Log.i("ClonyCloneProxy", "event=proxy_configure result=success"
                     + " package=" + appConfig.packageName + " userId=" + appConfig.userId
@@ -370,6 +386,7 @@ public class BActivityThread extends IBActivityThread.Stub {
                 throw new IllegalStateException("Virtual process owner died during initialization", e);
             }
         }
+        return true;
     }
 
     public boolean isInit() {

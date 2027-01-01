@@ -21,6 +21,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.niunaijun.blackbox.BlackBoxCore
+import top.niunaijun.blackbox.core.NativeCore
+import top.niunaijun.blackbox.core.network.CloneProxyStore
 
 private const val SHORTCUT_TRACE_TAG = "ClonyTrace"
 private const val REQUEST_CODE_CAMERA_PERMISSION = 1003
@@ -60,6 +62,18 @@ class CloneShortcutActivity : ComponentActivity() {
                 traceShortcut("validation_result valid=" + isValidClone, packageName, userId)
                 if (!isValidClone) {
                     toast("This copy is no longer available.")
+                    finishShortcutActivity()
+                    return@launch
+                }
+
+                // Check before permission prompts, service installation or worker startup.
+                val proxyError = withContext(Dispatchers.IO) {
+                    val config = CloneProxyStore.read(applicationContext, packageName, userId)
+                    if (config.type == 0) 0 else NativeCore.cloneProxySupportError()
+                }
+                if (proxyError != 0) {
+                    traceShortcut("launch_result launched=false reason=proxy_unsupported native_error=$proxyError", packageName, userId)
+                    toast("This copy requires a proxy. This build can't route it, so the copy stayed closed.")
                     finishShortcutActivity()
                     return@launch
                 }
@@ -336,7 +350,7 @@ class CloneShortcutActivity : ComponentActivity() {
                 // Keep this bridge visually quiet so the clone's own launcher
                 // screen (TikTok's SplashActivity for TikTok) is visible during
                 // the foreground handoff below.
-                val launched = withContext(Dispatchers.IO) {
+                val requestAccepted = withContext(Dispatchers.IO) {
                     runCatching {
                         val runtime = BlackBoxCore.get()
                         val installed = runtime.isInstalled(packageName, userId)
@@ -351,8 +365,9 @@ class CloneShortcutActivity : ComponentActivity() {
                             packageName + " userId=" + userId, error)
                     }.getOrDefault(false)
                 }
-                traceShortcut("launch_result launched=" + launched, packageName, userId)
-                if (!launched) {
+                // A successful binder request does not establish that a task opened.
+                if (!requestAccepted) {
+                    traceShortcut("launch_result launched=false reason=request_rejected", packageName, userId)
                     toast("TikViral couldn't start this copy of $packageName.")
                 } else {
                     val cloneTaskForegrounded = withContext(Dispatchers.IO) {
@@ -366,13 +381,18 @@ class CloneShortcutActivity : ComponentActivity() {
                         false
                     }
                     traceShortcut("clone_task_foregrounded=" + cloneTaskForegrounded, packageName, userId)
-                    if (!cloneTaskForegrounded) {
+                    if (cloneTaskForegrounded) {
+                        traceShortcut("launch_result launched=true", packageName, userId)
+                    } else {
+                        traceShortcut("launch_result launched=false reason=foreground_timeout", packageName, userId)
+                        toast("This copy did not open in time. Check TikViral diagnostics.")
                         Log.w(SHORTCUT_TRACE_TAG, "shortcut stage=foreground_timeout package=$packageName userId=$userId")
                     }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
+                traceShortcut("launch_result launched=false reason=exception", packageName, userId)
                 Log.e(SHORTCUT_TRACE_TAG, "shortcut stage=exception package=" + packageName +
                     " userId=" + userId, error)
                 toast(error.message?.takeIf(String::isNotBlank) ?: "TikViral couldn't open this copy.")

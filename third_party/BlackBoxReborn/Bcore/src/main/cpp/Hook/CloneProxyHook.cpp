@@ -25,12 +25,7 @@
 #include <chrono>
 #include <thread>
 #include <unistd.h>
-#include <sys/mman.h>
 #include <sys/syscall.h>
-
-#ifndef MAP_FIXED_NOREPLACE
-#define MAP_FIXED_NOREPLACE 0x100000
-#endif
 
 static CloneProxy::Config settings;
 static int (*realConnect)(int,const sockaddr*,socklen_t)=nullptr;
@@ -72,102 +67,6 @@ static constexpr int PROXY_UDP_TIMEOUT_MS=2000;
 static constexpr int PROXY_ENDPOINT_DNS_TIMEOUT_MS=1200;
 static std::atomic<bool> loggedLocalDatagramBypass{false};
 static std::atomic<bool> loggedDirectUdpBypass{false};
-
-static int callOriginalConnect(int fd,const sockaddr* address,socklen_t length){
- if(realConnect!=nullptr)return realConnect(fd,address,length);
- errno=ENOSYS;
- return -1;
-}
-static int callOriginalSocket(int family,int type,int protocol){
-#if defined(__aarch64__)
- return static_cast<int>(syscall(__NR_socket,family,type,protocol));
-#else
- if(realSocket!=nullptr)return realSocket(family,type,protocol);
- errno=ENOSYS;
- return -1;
-#endif
-}
-static int callOriginalClose(int fd){
-#if defined(__aarch64__)
- return static_cast<int>(syscall(__NR_close,fd));
-#else
- if(realClose!=nullptr)return realClose(fd);
- errno=ENOSYS;
- return -1;
-#endif
-}
-static ssize_t callOriginalSend(int fd,const void* data,size_t size,int flags){
-#if defined(__aarch64__)
- return static_cast<ssize_t>(syscall(__NR_sendto,fd,data,size,flags,nullptr,0));
-#else
- if(realSend!=nullptr)return realSend(fd,data,size,flags);
- errno=ENOSYS;
- return -1;
-#endif
-}
-static ssize_t callOriginalRecv(int fd,void* data,size_t size,int flags){
-#if defined(__aarch64__)
- return static_cast<ssize_t>(syscall(__NR_recvfrom,fd,data,size,flags,nullptr,nullptr));
-#else
- if(realRecv!=nullptr)return realRecv(fd,data,size,flags);
- errno=ENOSYS;
- return -1;
-#endif
-}
-static ssize_t callOriginalSendTo(int fd,const void* data,size_t size,int flags,const sockaddr* address,socklen_t length){
-#if defined(__aarch64__)
- return static_cast<ssize_t>(syscall(__NR_sendto,fd,data,size,flags,address,length));
-#else
- if(realSendTo!=nullptr)return realSendTo(fd,data,size,flags,address,length);
- errno=ENOSYS;
- return -1;
-#endif
-}
-static ssize_t callOriginalRecvFrom(int fd,void* data,size_t size,int flags,sockaddr* address,socklen_t* length){
-#if defined(__aarch64__)
- return static_cast<ssize_t>(syscall(__NR_recvfrom,fd,data,size,flags,address,length));
-#else
- if(realRecvFrom!=nullptr)return realRecvFrom(fd,data,size,flags,address,length);
- errno=ENOSYS;
- return -1;
-#endif
-}
-static ssize_t callOriginalSendMsg(int fd,const msghdr* message,int flags){
-#if defined(__aarch64__)
- return static_cast<ssize_t>(syscall(__NR_sendmsg,fd,message,flags));
-#else
- if(realSendMsg!=nullptr)return realSendMsg(fd,message,flags);
- errno=ENOSYS;
- return -1;
-#endif
-}
-static ssize_t callOriginalRecvMsg(int fd,msghdr* message,int flags){
-#if defined(__aarch64__)
- return static_cast<ssize_t>(syscall(__NR_recvmsg,fd,message,flags));
-#else
- if(realRecvMsg!=nullptr)return realRecvMsg(fd,message,flags);
- errno=ENOSYS;
- return -1;
-#endif
-}
-static int callOriginalSendMmsg(int fd,mmsghdr* messages,unsigned int count,int flags){
-#if defined(__aarch64__)
- return static_cast<int>(syscall(__NR_sendmmsg,fd,messages,count,flags));
-#else
- if(realSendMmsg!=nullptr)return realSendMmsg(fd,messages,count,flags);
- errno=ENOSYS;
- return -1;
-#endif
-}
-static int callOriginalRecvMmsg(int fd,mmsghdr* messages,unsigned int count,int flags,timespec* timeout){
-#if defined(__aarch64__)
- return static_cast<int>(syscall(__NR_recvmmsg,fd,messages,count,flags,timeout));
-#else
- if(realRecvMmsg!=nullptr)return realRecvMmsg(fd,messages,count,flags,timeout);
- errno=ENOSYS;
- return -1;
-#endif
-}
 
 struct UdpPeer {
  sockaddr_storage address{};
@@ -561,14 +460,13 @@ static bool ensureUdpRelay(){
                      "event=socks5_udp_associate result=attempt stage=proxy_endpoint_connect timeout_ms=%d proxy_endpoint_logged=false credentials_logged=false",
                      PROXY_UDP_TIMEOUT_MS);
  udpRelayFailed=false;udpRelayError=0;
- if(settings.type!=1||realConnect==nullptr)
-  return failUdpRelay(ENETUNREACH,"proxy_not_configured",elapsedMilliseconds(started));
+ if(settings.type!=1||realSocket==nullptr||realConnect==nullptr)return failUdpRelay(ENETUNREACH,"proxy_not_configured",elapsedMilliseconds(started));
 
- int fd=callOriginalSocket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+ int fd=realSocket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
  if(fd<0)return failUdpRelay(errno,"create_control_socket",elapsedMilliseconds(started));
  sockaddr_in endpoint{};endpoint.sin_family=AF_INET;endpoint.sin_port=htons(settings.port);
- if(inet_pton(AF_INET,settings.host.c_str(),&endpoint.sin_addr)!=1){callOriginalClose(fd);return failUdpRelay(EINVAL,"proxy_endpoint_invalid",elapsedMilliseconds(started));}
- int result=callOriginalConnect(fd,(sockaddr*)&endpoint,sizeof(endpoint));
+ if(inet_pton(AF_INET,settings.host.c_str(),&endpoint.sin_addr)!=1){realClose(fd);return failUdpRelay(EINVAL,"proxy_endpoint_invalid",elapsedMilliseconds(started));}
+ int result=realConnect(fd,(sockaddr*)&endpoint,sizeof(endpoint));
  bool connected=result==0;
  if(result<0&&errno==EINPROGRESS){
   pollfd item{fd,POLLOUT,0};
@@ -577,7 +475,7 @@ static bool ensureUdpRelay(){
   else errno=ready==0?ETIMEDOUT:errno;
  }
  long long endpointConnectMs=elapsedMilliseconds(started);
- if(!connected){int error=errno;callOriginalClose(fd);return failUdpRelay(error,"proxy_endpoint_connect",elapsedMilliseconds(started));}
+ if(!connected){int error=errno;realClose(fd);return failUdpRelay(error,"proxy_endpoint_connect",elapsedMilliseconds(started));}
  sockaddr_storage relay{};socklen_t relaySize=0;
  bool associated=false;
  std::string failedStage="socks5_udp_associate";
@@ -587,7 +485,7 @@ static bool ensureUdpRelay(){
   associated=CloneProxy::udpAssociate(fd,settings,&relay,&relaySize,PROXY_UDP_TIMEOUT_MS,&failedStage);
  }
  if(!associated){
-  int error=errno;callOriginalClose(fd);
+  int error=errno;realClose(fd);
   __android_log_print(ANDROID_LOG_WARN,PROXY_LOG_TAG,
                       "event=socks5_udp_associate_stage result=failure stage=%s error=%d elapsed_ms=%lld endpoint_connect_ms=%lld proxy_endpoint_logged=false credentials_logged=false",
                       failedStage.c_str(),error,elapsedMilliseconds(associateStarted),endpointConnectMs);
@@ -655,17 +553,17 @@ static std::vector<unsigned char> socksUdpPacket(const void* data,size_t size,co
 }
 
 static ssize_t sendUdp(int fd,const void* data,size_t size,int flags,const sockaddr* destination,socklen_t destinationLength){
- if(socketType(fd)!=SOCK_DGRAM)return callOriginalSendTo(fd,data,size,flags,destination,destinationLength);
+ if(socketType(fd)!=SOCK_DGRAM)return realSendTo(fd,data,size,flags,destination,destinationLength);
  UdpPeer connectedPeer{};
  if(destination==nullptr){
   if(!getUdpPeer(fd,&connectedPeer)){errno=EDESTADDRREQ;return -1;}
   destination=(const sockaddr*)&connectedPeer.address;destinationLength=connectedPeer.length;
  }
- if(!internetAddress(destination)){return callOriginalSendTo(fd,data,size,flags,destination,destinationLength);}
- if(loopbackAddress(destination))return callOriginalSendTo(fd,data,size,flags,destination,destinationLength);
+ if(!internetAddress(destination)){return realSendTo(fd,data,size,flags,destination,destinationLength);}
+ if(loopbackAddress(destination))return realSendTo(fd,data,size,flags,destination,destinationLength);
  if(settings.type!=1){
   logUdpRouteOnce(fd,destination,"direct_bypass","http_connect_carries_tcp_only");
-  return callOriginalSendTo(fd,data,size,flags,destination,destinationLength);
+  return realSendTo(fd,data,size,flags,destination,destinationLength);
  }
  sockaddr_storage relay{};socklen_t relayLength=0;
  if(!relayForSocket(fd,&relay,&relayLength)){
@@ -682,7 +580,7 @@ static ssize_t sendUdp(int fd,const void* data,size_t size,int flags,const socka
   errno=error;
   return -1;
  }
- ssize_t sent=callOriginalSendTo(fd,packet.data(),packet.size(),flags,(sockaddr*)&relay,relayLength);
+ ssize_t sent=realSendTo(fd,packet.data(),packet.size(),flags,(sockaddr*)&relay,relayLength);
  if(sent<0){
   int error=errno;
   logUdpRouteOnce(fd,destination,"failure","sendto_socks5_relay",error);
@@ -759,10 +657,10 @@ static ssize_t receiveUdp(int fd,void* data,size_t capacity,int flags,sockaddr* 
  {
   std::lock_guard<std::mutex> lock(udpLock);proxied=proxiedUdpFds.find(fd)!=proxiedUdpFds.end();
  }
- if(!proxied)return callOriginalRecvFrom(fd,data,capacity,flags,from,fromLength);
+ if(!proxied)return realRecvFrom(fd,data,capacity,flags,from,fromLength);
  std::vector<unsigned char> raw(65536);
  sockaddr_storage sender{};socklen_t senderLength=sizeof(sender);
- ssize_t received=callOriginalRecvFrom(fd,raw.data(),raw.size(),flags,(sockaddr*)&sender,&senderLength);
+ ssize_t received=realRecvFrom(fd,raw.data(),raw.size(),flags,(sockaddr*)&sender,&senderLength);
  if(received<0)return received;
  size_t offset=0,payloadSize=(size_t)received; sockaddr_storage source=sender;socklen_t sourceLength=senderLength;
  sockaddr_storage relay{};socklen_t relayLength=0;
@@ -792,83 +690,83 @@ static ssize_t receiveUdp(int fd,void* data,size_t capacity,int flags,sockaddr* 
 static ssize_t proxySendTo(int fd,const void* data,size_t size,int flags,const sockaddr* address,socklen_t length){
  int type=socketType(fd);
  if(type==SOCK_STREAM){
-  int family=socketFamily(fd);ssize_t result=callOriginalSendTo(fd,data,size,flags,address,length);int savedErrno=errno;int error=result<0?savedErrno:0;
+  int family=socketFamily(fd);ssize_t result=realSendTo(fd,data,size,flags,address,length);int savedErrno=errno;int error=result<0?savedErrno:0;
   if(settings.type==1&&(family==AF_INET||family==AF_INET6))recordTcpSocketIo(fd,"send",size,result,error);
   errno=savedErrno;
   return result;
  }
- if(type!=SOCK_DGRAM||!internetSocket(fd))return callOriginalSendTo(fd,data,size,flags,address,length);
+ if(type!=SOCK_DGRAM||!internetSocket(fd))return realSendTo(fd,data,size,flags,address,length);
  if(settings.type==2){
   sockaddr_storage peer{};socklen_t peerLength=0;
   const sockaddr* destination=address?address:connectedUdpPeer(fd,&peer,&peerLength);
   if(internetAddress(destination)&&!loopbackAddress(destination))
    logUdpRouteOnce(fd,destination,"direct_bypass","http_connect_carries_tcp_only");
-  return callOriginalSendTo(fd,data,size,flags,address,length);
+  return realSendTo(fd,data,size,flags,address,length);
  }
- if(socketType(fd)==SOCK_DGRAM&&address==nullptr){UdpPeer peer{};if(!getUdpPeer(fd,&peer))return callOriginalSendTo(fd,data,size,flags,address,length);}
+ if(socketType(fd)==SOCK_DGRAM&&address==nullptr){UdpPeer peer{};if(!getUdpPeer(fd,&peer))return realSendTo(fd,data,size,flags,address,length);}
  return sendUdp(fd,data,size,flags,address,length);
 }
 static ssize_t proxySend(int fd,const void* data,size_t size,int flags){
  int type=socketType(fd);
  if(type==SOCK_STREAM){
   int family=socketFamily(fd);
-  ssize_t result=callOriginalSend(fd,data,size,flags);int savedErrno=errno;int error=result<0?savedErrno:0;
+  ssize_t result=realSend(fd,data,size,flags);int savedErrno=errno;int error=result<0?savedErrno:0;
   if(settings.type==1&&(family==AF_INET||family==AF_INET6))recordTcpSocketIo(fd,"send",size,result,error);
   errno=savedErrno;
   return result;
  }
- if(type!=SOCK_DGRAM||!internetSocket(fd))return callOriginalSend(fd,data,size,flags);
+ if(type!=SOCK_DGRAM||!internetSocket(fd))return realSend(fd,data,size,flags);
  if(settings.type==2){
   sockaddr_storage peer{};socklen_t peerLength=0;
   const sockaddr* destination=connectedUdpPeer(fd,&peer,&peerLength);
   if(internetAddress(destination)&&!loopbackAddress(destination))
    logUdpRouteOnce(fd,destination,"direct_bypass","http_connect_carries_tcp_only");
-  return callOriginalSend(fd,data,size,flags);
+  return realSend(fd,data,size,flags);
  }
  if(socketType(fd)==SOCK_DGRAM){UdpPeer peer{};if(getUdpPeer(fd,&peer))return sendUdp(fd,data,size,flags,nullptr,0);}
- return callOriginalSend(fd,data,size,flags);
+ return realSend(fd,data,size,flags);
 }
 static ssize_t proxyRecvFrom(int fd,void* data,size_t size,int flags,sockaddr* address,socklen_t* length){
  if(socketType(fd)==SOCK_STREAM){
-  int family=socketFamily(fd);ssize_t result=callOriginalRecvFrom(fd,data,size,flags,address,length);int savedErrno=errno;int error=result<0?savedErrno:0;
+  int family=socketFamily(fd);ssize_t result=realRecvFrom(fd,data,size,flags,address,length);int savedErrno=errno;int error=result<0?savedErrno:0;
   if(settings.type==1&&(family==AF_INET||family==AF_INET6))recordTcpSocketIo(fd,"receive",size,result,error);
   errno=savedErrno;
   return result;
  }
  if(socketType(fd)==SOCK_DGRAM&&internetSocket(fd))return receiveUdp(fd,data,size,flags,address,length);
- return callOriginalRecvFrom(fd,data,size,flags,address,length);
+ return realRecvFrom(fd,data,size,flags,address,length);
 }
 static ssize_t proxyRecv(int fd,void* data,size_t size,int flags){
  int type=socketType(fd);
  if(type==SOCK_STREAM){
   int family=socketFamily(fd);
-  ssize_t result=callOriginalRecv(fd,data,size,flags);int savedErrno=errno;int error=result<0?savedErrno:0;
+  ssize_t result=realRecv(fd,data,size,flags);int savedErrno=errno;int error=result<0?savedErrno:0;
   if(settings.type==1&&(family==AF_INET||family==AF_INET6))recordTcpSocketIo(fd,"receive",size,result,error);
   errno=savedErrno;
   return result;
  }
  if(socketType(fd)==SOCK_DGRAM&&internetSocket(fd))return receiveUdp(fd,data,size,flags,nullptr,nullptr);
- return callOriginalRecv(fd,data,size,flags);
+ return realRecv(fd,data,size,flags);
 }
 
 static ssize_t proxySendMsg(int fd,const msghdr* message,int flags){
  int type=socketType(fd);
  if(type==SOCK_STREAM){
-  int family=socketFamily(fd);ssize_t result=callOriginalSendMsg(fd,message,flags);int savedErrno=errno;int error=result<0?savedErrno:0;
+  int family=socketFamily(fd);ssize_t result=realSendMsg(fd,message,flags);int savedErrno=errno;int error=result<0?savedErrno:0;
   if(settings.type==1&&(family==AF_INET||family==AF_INET6))recordTcpSocketIo(fd,"send",0,result,error);
   errno=savedErrno;
   return result;
  }
- if(type!=SOCK_DGRAM||!internetSocket(fd))return callOriginalSendMsg(fd,message,flags);
+ if(type!=SOCK_DGRAM||!internetSocket(fd))return realSendMsg(fd,message,flags);
  if(settings.type==2){
   sockaddr_storage peer{};socklen_t peerLength=0;
   const sockaddr* destination=message->msg_name?(const sockaddr*)message->msg_name:connectedUdpPeer(fd,&peer,&peerLength);
   if(internetAddress(destination)&&!loopbackAddress(destination))
    logUdpRouteOnce(fd,destination,"direct_bypass","http_connect_carries_tcp_only");
-  return callOriginalSendMsg(fd,message,flags);
+  return realSendMsg(fd,message,flags);
  }
- if(socketType(fd)!=SOCK_DGRAM)return callOriginalSendMsg(fd,message,flags);
- if(message->msg_name==nullptr){UdpPeer peer{};if(!getUdpPeer(fd,&peer))return callOriginalSendMsg(fd,message,flags);}
+ if(socketType(fd)!=SOCK_DGRAM)return realSendMsg(fd,message,flags);
+ if(message->msg_name==nullptr){UdpPeer peer{};if(!getUdpPeer(fd,&peer))return realSendMsg(fd,message,flags);}
  size_t size=0;
  for(size_t i=0;i<message->msg_iovlen;i++){
   if(message->msg_iov[i].iov_len>SIZE_MAX-size){errno=EMSGSIZE;return -1;}
@@ -884,18 +782,18 @@ static ssize_t proxySendMsg(int fd,const msghdr* message,int flags){
 static ssize_t proxyRecvMsg(int fd,msghdr* message,int flags){
  int type=socketType(fd);
  if(type==SOCK_STREAM){
-  int family=socketFamily(fd);ssize_t result=callOriginalRecvMsg(fd,message,flags);int savedErrno=errno;int error=result<0?savedErrno:0;
+  int family=socketFamily(fd);ssize_t result=realRecvMsg(fd,message,flags);int savedErrno=errno;int error=result<0?savedErrno:0;
   if(settings.type==1&&(family==AF_INET||family==AF_INET6))recordTcpSocketIo(fd,"receive",0,result,error);
   errno=savedErrno;
   return result;
  }
- if(type!=SOCK_DGRAM||!internetSocket(fd))return callOriginalRecvMsg(fd,message,flags);
+ if(type!=SOCK_DGRAM||!internetSocket(fd))return realRecvMsg(fd,message,flags);
  bool proxied=false;
  {
   std::lock_guard<std::mutex> lock(udpLock);
   proxied=proxiedUdpFds.find(fd)!=proxiedUdpFds.end();
  }
- if(!proxied)return callOriginalRecvMsg(fd,message,flags);
+ if(!proxied)return realRecvMsg(fd,message,flags);
  size_t capacity=0;
  for(size_t i=0;i<message->msg_iovlen;i++){
   if(message->msg_iov[i].iov_len>SIZE_MAX-capacity){errno=EMSGSIZE;return -1;}
@@ -917,7 +815,7 @@ static ssize_t proxyRecvMsg(int fd,msghdr* message,int flags){
 }
 
 static int proxySendMmsg(int fd,mmsghdr* messages,unsigned int count,int flags){
- if(socketType(fd)!=SOCK_DGRAM||!internetSocket(fd))return callOriginalSendMmsg(fd,messages,count,flags);
+ if(socketType(fd)!=SOCK_DGRAM||!internetSocket(fd))return realSendMmsg(fd,messages,count,flags);
  unsigned int sent=0;
  for(;sent<count;sent++){
   ssize_t result=proxySendMsg(fd,&messages[sent].msg_hdr,flags);
@@ -927,7 +825,7 @@ static int proxySendMmsg(int fd,mmsghdr* messages,unsigned int count,int flags){
  return (int)sent;
 }
 static int proxyRecvMmsg(int fd,mmsghdr* messages,unsigned int count,int flags,timespec* timeout){
- if(socketType(fd)!=SOCK_DGRAM||!internetSocket(fd))return callOriginalRecvMmsg(fd,messages,count,flags,timeout);
+ if(socketType(fd)!=SOCK_DGRAM||!internetSocket(fd))return realRecvMmsg(fd,messages,count,flags,timeout);
  unsigned int received=0;
  for(;received<count;received++){
   int currentFlags=flags;
@@ -967,7 +865,7 @@ static int proxySocket(int family,int type,int protocol){
   return rejectUnroutableDatagram("socket", family);
  }
  if((family==AF_INET||family==AF_INET6)&&socketTypeValue!=SOCK_STREAM&&socketTypeValue!=SOCK_DGRAM){errno=EPROTONOSUPPORT;return -1;}
- int fd=callOriginalSocket(family,type,protocol);
+ int fd=realSocket(family,type,protocol);
  // IPv6 destinations are tunneled through an IPv4 proxy endpoint using an
  // IPv4-mapped IPv6 address. Make TCP sockets dual-stack too, before the app
  // can bind/connect them, so that this proxy connection is accepted by the
@@ -981,7 +879,7 @@ static int proxyClose(int fd){
  if(family==AF_INET||family==AF_INET6||family<0){
   std::lock_guard<std::mutex> lock(udpLock);udpPeers.erase(fd);proxiedUdpFds.erase(fd);loggedUdpPorts.erase(fd);
  }
- return callOriginalClose(fd);
+ return realClose(fd);
 }
 static int proxyConnect(int fd,const sockaddr* address,socklen_t length){
  if(address&&address->sa_family==AF_UNSPEC&&socketType(fd)==SOCK_DGRAM){
@@ -989,9 +887,9 @@ static int proxyConnect(int fd,const sockaddr* address,socklen_t length){
    std::lock_guard<std::mutex> lock(udpLock);wasProxied=udpPeers.erase(fd)>0;proxiedUdpFds.erase(fd);
   }
   if(wasProxied)return 0;
-  return callOriginalConnect(fd,address,length);
+  return realConnect(fd,address,length);
  }
- if(!address)return callOriginalConnect(fd,address,length);
+ if(!address)return realConnect(fd,address,length);
  if(address->sa_family!=AF_INET&&address->sa_family!=AF_INET6){
   // Android 15 Conscrypt opens a local AF_UNIX entropy socket while creating
   // SecureRandom. Bypass the hooked libc trampoline for local IPC so this
@@ -1006,16 +904,16 @@ static int proxyConnect(int fd,const sockaddr* address,socklen_t length){
    if(result<0)errno=error;
    return result;
   }
-  return callOriginalConnect(fd,address,length);
+  return realConnect(fd,address,length);
  }
  if((address->sa_family==AF_INET&&length<sizeof(sockaddr_in))||(address->sa_family==AF_INET6&&length<sizeof(sockaddr_in6))){errno=EINVAL;return -1;}
- if(loopbackAddress(address))return callOriginalConnect(fd,address,length);
+ if(loopbackAddress(address))return realConnect(fd,address,length);
  int type=socketType(fd);
  if(type==SOCK_DGRAM){
   if(socksTcpOnly)return rejectUnroutableDatagram("connect", address->sa_family);
   if(settings.type!=1){
    logUdpRouteOnce(fd,address,"direct_bypass","http_connect_carries_tcp_only");
-   return callOriginalConnect(fd,address,length);
+   return realConnect(fd,address,length);
   }
   sockaddr_storage local{};socklen_t localLength=sizeof(local);
   if(getsockname(fd,(sockaddr*)&local,&localLength)==0){
@@ -1049,7 +947,7 @@ static int proxyConnect(int fd,const sockaddr* address,socklen_t length){
  if(fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0){int error=errno;logTcpRoute(routeId,"failure",address,failedStage,error,elapsedMilliseconds(routeStarted),endpointConnectMs,handshakeMs,destinationHost.empty()?nullptr:&destinationHost);errno=error;return -1;}
  failedStage="proxy_endpoint_connect";
  const auto endpointConnectStarted=std::chrono::steady_clock::now();
- int r=callOriginalConnect(fd,(sockaddr*)&endpoint,endpointSize);
+ int r=realConnect(fd,(sockaddr*)&endpoint,endpointSize);
  bool ok=r==0;
  if(r<0&&errno==EISCONN){fcntl(fd,F_SETFL,flags);logTcpRoute(routeId,"failure",address,"proxy_endpoint_connect_eisconn",EISCONN,elapsedMilliseconds(routeStarted),elapsedMilliseconds(endpointConnectStarted),handshakeMs,destinationHost.empty()?nullptr:&destinationHost);errno=EISCONN;return -1;}
  if(r<0&&errno==EINPROGRESS){
@@ -1074,87 +972,35 @@ static int proxyConnect(int fd,const sockaddr* address,socklen_t length){
  int failure=errno;fcntl(fd,F_SETFL,flags);
  long long elapsedMs=elapsedMilliseconds(routeStarted);
  if(!ok){shutdown(fd,SHUT_RDWR);logTcpRoute(routeId,"failure",address,failedStage,failure,elapsedMs,endpointConnectMs,handshakeMs,destinationHost.empty()?nullptr:&destinationHost);errno=failure;return -1;}
- registerTcpSocketTrace(fd,routeId);
+ if(realClose!=nullptr)registerTcpSocketTrace(fd,routeId);
  logTcpRoute(routeId,"tunneled",address,"complete",0,elapsedMs,endpointConnectMs,handshakeMs,destinationHost.empty()?nullptr:&destinationHost);
  return 0;
 }
 
-#if defined(__aarch64__)
-// Dobby's far-branch literal is corrupted on API 35 when it targets this
-// callback. Install a one-instruction branch to a nearby ARM64 literal jump and
-// use the kernel connect syscall as the unhooked implementation from callback.
-static bool installArm64EntryJump(void* target,void* replacementFunction){
- if(target==nullptr)return false;
- if(replacementFunction==nullptr)return false;
- long pageSizeValue=sysconf(_SC_PAGESIZE);
- if(pageSizeValue<=0)return false;
- const uintptr_t pageSize=static_cast<uintptr_t>(pageSizeValue);
- const uintptr_t entry=reinterpret_cast<uintptr_t>(target);
- if((entry&3u)!=0u||pageSize<16u)return false;
- const uintptr_t page=entry&~(pageSize-1u);
- const uintptr_t branchRange=static_cast<uintptr_t>(1)<<27;
- void* trampoline=MAP_FAILED;
- // The libc connect stub is adjacent to several other tiny syscall stubs.
- // Reserve a nearby page so the entry needs only one atomic 4-byte branch.
- for(uintptr_t distance=static_cast<uintptr_t>(1)<<20;distance<branchRange;distance+=static_cast<uintptr_t>(1)<<20){
-  const uintptr_t candidates[2]={page+distance,page>distance?page-distance:0};
-  for(uintptr_t candidate:candidates){
-   if(candidate==0)continue;
-   trampoline=mmap(reinterpret_cast<void*>(candidate),pageSize,PROT_READ|PROT_WRITE,
-                   MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
-   if(trampoline!=MAP_FAILED)break;
-  }
-  if(trampoline!=MAP_FAILED)break;
- }
- if(trampoline==MAP_FAILED)return false;
-
- const uint32_t loadX17Literal=0x58000051u; // ldr x17, #8
- const uint32_t branchX17=0xd61f0220u;      // br x17
- const uintptr_t replacement=reinterpret_cast<uintptr_t>(replacementFunction);
- memcpy(trampoline,&loadX17Literal,sizeof(loadX17Literal));
- memcpy(static_cast<char*>(trampoline)+4u,&branchX17,sizeof(branchX17));
- memcpy(static_cast<char*>(trampoline)+8u,&replacement,sizeof(replacement));
- __builtin___clear_cache(static_cast<char*>(trampoline),static_cast<char*>(trampoline)+16u);
- if(mprotect(trampoline,pageSize,PROT_READ|PROT_EXEC)!=0){
-  int error=errno;munmap(trampoline,pageSize);errno=error;return false;
- }
-
- const intptr_t branchDelta=static_cast<intptr_t>(reinterpret_cast<uintptr_t>(trampoline))
-        -static_cast<intptr_t>(entry);
- if((branchDelta&3)!=0||branchDelta<=-static_cast<intptr_t>(branchRange)
-    ||branchDelta>=static_cast<intptr_t>(branchRange)){
-  munmap(trampoline,pageSize);
-  return false;
- }
- const uint32_t entryBranch=0x14000000u
-        |(static_cast<uint32_t>(branchDelta>>2)&0x03ffffffu);
- if(mprotect(reinterpret_cast<void*>(page),pageSize,PROT_READ|PROT_WRITE|PROT_EXEC)!=0){
-  int error=errno;munmap(trampoline,pageSize);errno=error;return false;
- }
- *reinterpret_cast<volatile uint32_t*>(entry)=entryBranch;
- __builtin___clear_cache(reinterpret_cast<char*>(entry),reinterpret_cast<char*>(entry+4u));
-
- if(mprotect(reinterpret_cast<void*>(page),pageSize,PROT_READ|PROT_EXEC)!=0){
-  int error=errno;
-  __android_log_print(ANDROID_LOG_ERROR,PROXY_LOG_TAG,
-                      "event=connect_hook_protection_restore result=failure error=%d",error);
-  errno=error;
-  return false;
- }
- return true;
-}
-#endif
-
-static jboolean proxyConfigureFailure(const char* stage,int error,
+static jint proxyConfigureFailure(const char* stage,int error,
                                       const std::chrono::steady_clock::time_point& started){
  __android_log_print(ANDROID_LOG_ERROR,PROXY_LOG_TAG,
                      "event=proxy_configure result=failure stage=%s error=%d elapsed_ms=%lld endpoint_or_credentials_logged=false",
                      stage,error,elapsedMilliseconds(started));
+ return error > 0 ? error : EIO;
+}
+
+
+// Deferred activation still has a boolean JNI contract.
+static jboolean deferredProxyFailure(const char* stage,int error,
+                                     const std::chrono::steady_clock::time_point& started){
+ proxyConfigureFailure(stage,error,started);
  return JNI_FALSE;
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,jint type,jstring host,jint port,jbyteArray user,jbyteArray password,jboolean udpRelayEnabled,jboolean remoteDnsEnabled,jboolean deferHookInstall){
+extern "C" JNIEXPORT jint JNICALL
+Java_top_niunaijun_blackbox_core_NativeCore_cloneProxySupportError(JNIEnv*,jclass){
+ // Check the common prerequisites without installing hooks or opening sockets.
+ return dlsym(RTLD_DEFAULT,"connect") && dlsym(RTLD_DEFAULT,"socket") ? 0 : ENOENT;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,jint type,jstring host,jint port,jbyteArray user,jbyteArray password,jboolean udpRelayEnabled,jboolean remoteDnsEnabled,jboolean deferHookInstall,jboolean useNearBranches){
  std::lock_guard<std::mutex> lock(configLock);
  const auto started=std::chrono::steady_clock::now();
  __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
@@ -1164,7 +1010,7 @@ Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,ji
   __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
                       "event=proxy_configure result=success stage=complete transport=direct elapsed_ms=%lld",
                       elapsedMilliseconds(started));
-  return JNI_TRUE;
+  return 0;
  }
  if(type!=1&&type!=2)return proxyConfigureFailure("proxy_type_validation",EINVAL,started);
  socksTcpOnly=type==1 && !udpRelayEnabled;
@@ -1197,34 +1043,30 @@ Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,ji
                       "event=proxy_configure result=success stage=hooks_deferred transport=%s remote_dns=%s endpoint_or_credentials_logged=false",
                       socksTcpOnly ? "socks5_tcp" : "socks5_tcp_udp",
                       proxyRemoteDnsEnabled ? "socks5_domain" : "system_resolver");
-  return JNI_TRUE;
+  return 0;
  }
  void* connectAddress=dlsym(RTLD_DEFAULT,"connect");
  if(!connectAddress)return proxyConfigureFailure("resolve_connect_symbol",ENOENT,started);
+ // Android 15 GMS faults at connect and sendmsg with long entry patches.
+ // Use short branches for the whole set, including UDP, and restore on errors.
 #if defined(__aarch64__)
- if(DobbyHook(connectAddress,(void*)proxyConnect,(void**)&realConnect)!=0)
-  return proxyConfigureFailure("hook_connect",EIO,started);
- __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
-                     "event=connect_hook_installed target=%p replacement=%p original_trampoline=%p stage=immediate",
-                     connectAddress,(void*)proxyConnect,(void*)realConnect);
-#else
+ struct ScopedNearBranches {
+  bool enabled;
+  explicit ScopedNearBranches(bool active):enabled(active){
+   if(enabled)dobby_enable_near_branch_trampoline();
+  }
+  ~ScopedNearBranches(){
+   if(enabled)dobby_disable_near_branch_trampoline();
+  }
+ } nearBranches(useNearBranches);
+#endif
  if(DobbyHook(connectAddress,(void*)proxyConnect,(void**)&realConnect)!=0)return proxyConfigureFailure("hook_connect",EIO,started);
  __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
                      "event=connect_hook_installed target=%p replacement=%p original_trampoline=%p",
                      connectAddress,(void*)proxyConnect,(void*)realConnect);
-#endif
  void* socketAddress=dlsym(RTLD_DEFAULT,"socket");
  if(!socketAddress)return proxyConfigureFailure("resolve_socket_symbol",ENOENT,started);
-#if defined(__aarch64__)
- realSocket=nullptr;
- if(!installArm64EntryJump(socketAddress,(void*)proxySocket))
-  return proxyConfigureFailure("hook_socket_arm64_detour",errno==0?EIO:errno,started);
- __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
-                     "event=socket_hook_installed target=%p replacement=%p original_trampoline=syscall method=arm64_literal_jump stage=immediate",
-                     socketAddress,(void*)proxySocket);
-#else
  if(DobbyHook(socketAddress,(void*)proxySocket,(void**)&realSocket)!=0)return proxyConfigureFailure("hook_socket",EIO,started);
-#endif
  // HTTP CONNECT only changes TCP connection setup. Leave send/close and all
  // UDP entry points untouched so local framework IPC never enters proxy hooks.
  if(type==2){
@@ -1232,33 +1074,18 @@ Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,ji
   __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
                       "event=proxy_configure result=success stage=complete transport=http_connect_tcp udp_hooks=disabled elapsed_ms=%lld endpoint_or_credentials_logged=false",
                       elapsedMilliseconds(started));
-  return JNI_TRUE;
+  return 0;
  }
  if(!socksTcpOnly){
   void* closeAddress=dlsym(RTLD_DEFAULT,"close");void* sendAddress=dlsym(RTLD_DEFAULT,"send");
   void* sendTo=dlsym(RTLD_DEFAULT,"sendto");void* sendMsg=dlsym(RTLD_DEFAULT,"sendmsg");
   void* sendMmsg=dlsym(RTLD_DEFAULT,"sendmmsg");
   if(!closeAddress||!sendAddress||!sendTo||!sendMsg||!sendMmsg)return proxyConfigureFailure("resolve_udp_send_symbols",ENOENT,started);
+  if(DobbyHook(closeAddress,(void*)proxyClose,(void**)&realClose)!=0)return proxyConfigureFailure("hook_close",EIO,started);
+  if(DobbyHook(sendAddress,(void*)proxySend,(void**)&realSend)!=0)return proxyConfigureFailure("hook_send",EIO,started);
   void* recvAddress=dlsym(RTLD_DEFAULT,"recv");void* recvFrom=dlsym(RTLD_DEFAULT,"recvfrom");
   void* recvMsg=dlsym(RTLD_DEFAULT,"recvmsg");void* recvMmsg=dlsym(RTLD_DEFAULT,"recvmmsg");
   if(!recvAddress||!recvFrom||!recvMsg||!recvMmsg)return proxyConfigureFailure("resolve_udp_receive_symbols",ENOENT,started);
-#if defined(__aarch64__)
-  realClose=nullptr;realSend=nullptr;realRecv=nullptr;realSendTo=nullptr;realRecvFrom=nullptr;
-  realSendMsg=nullptr;realRecvMsg=nullptr;realSendMmsg=nullptr;realRecvMmsg=nullptr;
-  if(!installArm64EntryJump(closeAddress,(void*)proxyClose))return proxyConfigureFailure("hook_close_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(sendAddress,(void*)proxySend))return proxyConfigureFailure("hook_send_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(recvAddress,(void*)proxyRecv))return proxyConfigureFailure("hook_recv_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(sendTo,(void*)proxySendTo))return proxyConfigureFailure("hook_sendto_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(recvFrom,(void*)proxyRecvFrom))return proxyConfigureFailure("hook_recvfrom_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(sendMsg,(void*)proxySendMsg))return proxyConfigureFailure("hook_sendmsg_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(recvMsg,(void*)proxyRecvMsg))return proxyConfigureFailure("hook_recvmsg_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(sendMmsg,(void*)proxySendMmsg))return proxyConfigureFailure("hook_sendmmsg_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(recvMmsg,(void*)proxyRecvMmsg))return proxyConfigureFailure("hook_recvmmsg_arm64_detour",errno==0?EIO:errno,started);
-  __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
-                      "event=socket_io_hooks_installed method=arm64_literal_jump count=9 stage=immediate");
-#else
-  if(DobbyHook(closeAddress,(void*)proxyClose,(void**)&realClose)!=0)return proxyConfigureFailure("hook_close",EIO,started);
-  if(DobbyHook(sendAddress,(void*)proxySend,(void**)&realSend)!=0)return proxyConfigureFailure("hook_send",EIO,started);
   if(DobbyHook(recvAddress,(void*)proxyRecv,(void**)&realRecv)!=0)return proxyConfigureFailure("hook_recv",EIO,started);
   if(DobbyHook(sendTo,(void*)proxySendTo,(void**)&realSendTo)!=0)return proxyConfigureFailure("hook_sendto",EIO,started);
   if(DobbyHook(recvFrom,(void*)proxyRecvFrom,(void**)&realRecvFrom)!=0)return proxyConfigureFailure("hook_recvfrom",EIO,started);
@@ -1266,7 +1093,6 @@ Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,ji
   if(DobbyHook(recvMsg,(void*)proxyRecvMsg,(void**)&realRecvMsg)!=0)return proxyConfigureFailure("hook_recvmsg",EIO,started);
   if(DobbyHook(sendMmsg,(void*)proxySendMmsg,(void**)&realSendMmsg)!=0)return proxyConfigureFailure("hook_sendmmsg",EIO,started);
   if(DobbyHook(recvMmsg,(void*)proxyRecvMmsg,(void**)&realRecvMmsg)!=0)return proxyConfigureFailure("hook_recvmmsg",EIO,started);
-#endif
  }
  if(remoteDnsEnabled){
   void* androidGetAddrInfoAddress=dlsym(RTLD_DEFAULT,"android_getaddrinfofornet");
@@ -1283,7 +1109,7 @@ Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,ji
                      socksTcpOnly ? "socks5_tcp" : "socks5_tcp_udp",
                      remoteDnsEnabled ? "socks5_domain" : "system_resolver",
                      elapsedMilliseconds(started));
- return JNI_TRUE;
+ return 0;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -1293,89 +1119,56 @@ Java_top_niunaijun_blackbox_core_NativeCore_activateDeferredProxyHooks(JNIEnv*,j
  if(proxyHooksInstalled){proxyHooksPending=false;return JNI_TRUE;}
  const auto started=std::chrono::steady_clock::now();
  void* connectAddress=dlsym(RTLD_DEFAULT,"connect");
- if(!connectAddress)return proxyConfigureFailure("resolve_connect_symbol",ENOENT,started);
-#if defined(__aarch64__)
+ if(!connectAddress)return deferredProxyFailure("resolve_connect_symbol",ENOENT,started);
  if(DobbyHook(connectAddress,(void*)proxyConnect,(void**)&realConnect)!=0)
-  return proxyConfigureFailure("hook_connect",EIO,started);
+  return deferredProxyFailure("hook_connect",EIO,started);
  __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
                      "event=connect_hook_installed target=%p replacement=%p original_trampoline=%p stage=after_application_attach",
                      connectAddress,(void*)proxyConnect,(void*)realConnect);
-#else
- if(DobbyHook(connectAddress,(void*)proxyConnect,(void**)&realConnect)!=0)
-  return proxyConfigureFailure("hook_connect",EIO,started);
- __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
-                     "event=connect_hook_installed target=%p replacement=%p original_trampoline=%p stage=after_application_attach",
-                     connectAddress,(void*)proxyConnect,(void*)realConnect);
-#endif
  void* socketAddress=dlsym(RTLD_DEFAULT,"socket");
- if(!socketAddress)return proxyConfigureFailure("resolve_socket_symbol",ENOENT,started);
-#if defined(__aarch64__)
- realSocket=nullptr;
- if(!installArm64EntryJump(socketAddress,(void*)proxySocket))
-  return proxyConfigureFailure("hook_socket_arm64_detour",errno==0?EIO:errno,started);
- __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
-                     "event=socket_hook_installed target=%p replacement=%p original_trampoline=syscall method=arm64_literal_jump stage=after_application_attach",
-                     socketAddress,(void*)proxySocket);
-#else
+ if(!socketAddress)return deferredProxyFailure("resolve_socket_symbol",ENOENT,started);
  if(DobbyHook(socketAddress,(void*)proxySocket,(void**)&realSocket)!=0)
-  return proxyConfigureFailure("hook_socket",EIO,started);
-#endif
+  return deferredProxyFailure("hook_socket",EIO,started);
  if(settings.type!=2&&!socksTcpOnly){
   void* closeAddress=dlsym(RTLD_DEFAULT,"close");void* sendAddress=dlsym(RTLD_DEFAULT,"send");
   void* sendTo=dlsym(RTLD_DEFAULT,"sendto");void* sendMsg=dlsym(RTLD_DEFAULT,"sendmsg");
   void* sendMmsg=dlsym(RTLD_DEFAULT,"sendmmsg");
   if(!closeAddress||!sendAddress||!sendTo||!sendMsg||!sendMmsg)
-   return proxyConfigureFailure("resolve_udp_send_symbols",ENOENT,started);
+   return deferredProxyFailure("resolve_udp_send_symbols",ENOENT,started);
+  if(DobbyHook(closeAddress,(void*)proxyClose,(void**)&realClose)!=0)
+   return deferredProxyFailure("hook_close",EIO,started);
+  if(DobbyHook(sendAddress,(void*)proxySend,(void**)&realSend)!=0)
+   return deferredProxyFailure("hook_send",EIO,started);
   void* recvAddress=dlsym(RTLD_DEFAULT,"recv");void* recvFrom=dlsym(RTLD_DEFAULT,"recvfrom");
   void* recvMsg=dlsym(RTLD_DEFAULT,"recvmsg");void* recvMmsg=dlsym(RTLD_DEFAULT,"recvmmsg");
   if(!recvAddress||!recvFrom||!recvMsg||!recvMmsg)
-   return proxyConfigureFailure("resolve_udp_receive_symbols",ENOENT,started);
-#if defined(__aarch64__)
-  realClose=nullptr;realSend=nullptr;realRecv=nullptr;realSendTo=nullptr;realRecvFrom=nullptr;
-  realSendMsg=nullptr;realRecvMsg=nullptr;realSendMmsg=nullptr;realRecvMmsg=nullptr;
-  if(!installArm64EntryJump(closeAddress,(void*)proxyClose))return proxyConfigureFailure("hook_close_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(sendAddress,(void*)proxySend))return proxyConfigureFailure("hook_send_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(recvAddress,(void*)proxyRecv))return proxyConfigureFailure("hook_recv_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(sendTo,(void*)proxySendTo))return proxyConfigureFailure("hook_sendto_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(recvFrom,(void*)proxyRecvFrom))return proxyConfigureFailure("hook_recvfrom_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(sendMsg,(void*)proxySendMsg))return proxyConfigureFailure("hook_sendmsg_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(recvMsg,(void*)proxyRecvMsg))return proxyConfigureFailure("hook_recvmsg_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(sendMmsg,(void*)proxySendMmsg))return proxyConfigureFailure("hook_sendmmsg_arm64_detour",errno==0?EIO:errno,started);
-  if(!installArm64EntryJump(recvMmsg,(void*)proxyRecvMmsg))return proxyConfigureFailure("hook_recvmmsg_arm64_detour",errno==0?EIO:errno,started);
-  __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
-                      "event=socket_io_hooks_installed method=arm64_literal_jump count=9 stage=after_application_attach");
-#else
-  if(DobbyHook(closeAddress,(void*)proxyClose,(void**)&realClose)!=0)
-   return proxyConfigureFailure("hook_close",EIO,started);
-  if(DobbyHook(sendAddress,(void*)proxySend,(void**)&realSend)!=0)
-   return proxyConfigureFailure("hook_send",EIO,started);
+   return deferredProxyFailure("resolve_udp_receive_symbols",ENOENT,started);
   if(DobbyHook(recvAddress,(void*)proxyRecv,(void**)&realRecv)!=0)
-   return proxyConfigureFailure("hook_recv",EIO,started);
+   return deferredProxyFailure("hook_recv",EIO,started);
   if(DobbyHook(sendTo,(void*)proxySendTo,(void**)&realSendTo)!=0)
-   return proxyConfigureFailure("hook_sendto",EIO,started);
+   return deferredProxyFailure("hook_sendto",EIO,started);
   if(DobbyHook(recvFrom,(void*)proxyRecvFrom,(void**)&realRecvFrom)!=0)
-   return proxyConfigureFailure("hook_recvfrom",EIO,started);
+   return deferredProxyFailure("hook_recvfrom",EIO,started);
   if(DobbyHook(sendMsg,(void*)proxySendMsg,(void**)&realSendMsg)!=0)
-   return proxyConfigureFailure("hook_sendmsg",EIO,started);
+   return deferredProxyFailure("hook_sendmsg",EIO,started);
   if(DobbyHook(recvMsg,(void*)proxyRecvMsg,(void**)&realRecvMsg)!=0)
-   return proxyConfigureFailure("hook_recvmsg",EIO,started);
+   return deferredProxyFailure("hook_recvmsg",EIO,started);
   if(DobbyHook(sendMmsg,(void*)proxySendMmsg,(void**)&realSendMmsg)!=0)
-   return proxyConfigureFailure("hook_sendmmsg",EIO,started);
+   return deferredProxyFailure("hook_sendmmsg",EIO,started);
   if(DobbyHook(recvMmsg,(void*)proxyRecvMmsg,(void**)&realRecvMmsg)!=0)
-   return proxyConfigureFailure("hook_recvmmsg",EIO,started);
-#endif
+   return deferredProxyFailure("hook_recvmmsg",EIO,started);
  }
  if(proxyRemoteDnsEnabled){
   void* androidGetAddrInfoAddress=dlsym(RTLD_DEFAULT,"android_getaddrinfofornet");
   void* getAddrInfoAddress=dlsym(RTLD_DEFAULT,"getaddrinfo");
   if(!androidGetAddrInfoAddress||!getAddrInfoAddress)
-   return proxyConfigureFailure("resolve_dns_symbols",ENOENT,started);
+   return deferredProxyFailure("resolve_dns_symbols",ENOENT,started);
   if(DobbyHook(androidGetAddrInfoAddress,(void*)proxyAndroidGetAddrInfoForNet,
                (void**)&realAndroidGetAddrInfoForNet)!=0)
-   return proxyConfigureFailure("hook_android_getaddrinfo",EIO,started);
+   return deferredProxyFailure("hook_android_getaddrinfo",EIO,started);
   if(DobbyHook(getAddrInfoAddress,(void*)proxyGetAddrInfo,
                (void**)&realGetAddrInfo)!=0)
-   return proxyConfigureFailure("hook_getaddrinfo",EIO,started);
+   return deferredProxyFailure("hook_getaddrinfo",EIO,started);
  }
  proxyHooksInstalled=true;proxyHooksPending=false;
  __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,

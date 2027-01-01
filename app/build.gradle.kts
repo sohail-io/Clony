@@ -4,9 +4,12 @@ plugins {
 }
 
 val generatedLauncherAssetsDir = layout.buildDirectory.dir("generated/launcher-assets")
-val debugSigningKey = file("${System.getProperty("user.home")}/.android/debug.keystore")
+val debugSigningKey = file(providers.gradleProperty("debugKeystorePath")
+    .getOrElse("${System.getProperty("user.home")}/.android/debug.keystore"))
+val launcherPython = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
 
 android {
+    signingConfigs.getByName("debug").storeFile = debugSigningKey
     sourceSets.getByName("main").java.srcDir(rootProject.file("shared/signalcheck-simulation"))
     namespace = "com.clony"
     // Keep the supplied NekoBox native binaries byte-for-byte intact.
@@ -23,8 +26,8 @@ android {
         // BlackBox relies on reflection access that Android restricts for newer targets.
         // This is suitable for sideloaded research builds, but not current Play publishing.
         targetSdk = 28
-        versionCode = 11
-        versionName = "1.1.0"
+        versionCode = 24
+        versionName = "1.2.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -58,7 +61,7 @@ val generateLauncherAssets = tasks.register<Exec>("generateLauncherAssets") {
     inputs.property("hostPackage", android.defaultConfig.applicationId ?: "com.clony")
     outputs.dir(generatedLauncherAssetsDir)
     commandLine(
-        "python3",
+        launcherPython,
         launcherScript.absolutePath,
         "--sdk", androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath,
         "--jdk", System.getProperty("java.home"),
@@ -86,7 +89,7 @@ tasks.register<Exec>("buildCloneAliasLauncher") {
         val aliasApk = generatedCloneAliasDir.get()
             .file("${requestedAlias.substringAfterLast('.')}.apk")
         commandLine(
-            "python3",
+            launcherPython,
             launcherScript.absolutePath,
             "--sdk", androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath,
             "--jdk", System.getProperty("java.home"),

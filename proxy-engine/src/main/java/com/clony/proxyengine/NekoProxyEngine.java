@@ -277,12 +277,17 @@ public final class NekoProxyEngine {
         throw lastError == null ? new IOException("The proxy core listener did not start.") : lastError;
     }
 
+    public static synchronized void stopAfterFailedSetup() {
+        localPort = 0;
+        closeBoxQuietly();
+    }
+
     private static void closeBoxQuietly() {
         if (boxInstance == null) return;
         try {
             invokeInstance(boxInstance, "close", new Object[0]);
         } catch (Exception ignored) {
-            // The virtual process is already failing startup and will be terminated.
+            // Keep the original startup error even if cleanup fails.
         }
         boxInstance = null;
     }

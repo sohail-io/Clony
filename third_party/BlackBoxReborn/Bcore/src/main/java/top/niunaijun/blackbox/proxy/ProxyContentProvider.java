@@ -28,7 +28,10 @@ public class ProxyContentProvider extends ContentProvider {
             assert extras != null;
             extras.setClassLoader(AppConfig.class.getClassLoader());
             AppConfig appConfig = extras.getParcelable(AppConfig.KEY);
-            BlackBoxCore.currentActivityThread().initProcess(appConfig);
+            if (!BlackBoxCore.currentActivityThread().initProcess(appConfig)) {
+                // The process manager rejects a missing client and releases its record.
+                return Bundle.EMPTY;
+            }
 
             Bundle bundle = new Bundle();
             BundleCompat.putBinder(bundle, "_Black_|_client_", BlackBoxCore.currentActivityThread());

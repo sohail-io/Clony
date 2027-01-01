@@ -2,6 +2,12 @@ package top.niunaijun.blackbox.core;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.IntFunction;
+import top.niunaijun.blackbox.fake.service.VirtualDeviceIdentity;
 
 /** Stores per-copy network identity controls and defaults for future copies. */
 public final class CloneNetworkIdentityStore {
@@ -66,9 +72,93 @@ public final class CloneNetworkIdentityStore {
         return writeOptions(preferences(context).edit(), templateKey(packageName), options).commit();
     }
 
-    public static boolean write(Context context, String packageName, int userId, Options options) {
+    // The main process owns clone settings. Serialize selection and commit so two
+    // simultaneous saves cannot both claim a number returned by a preview.
+    public static synchronized boolean write(Context context, String packageName, int userId, Options options) {
         if (!isValid(context, packageName) || userId < 0 || options == null) return false;
-        return writeOptions(preferences(context).edit(), cloneKey(packageName, userId), options).commit();
+        String key = cloneKey(packageName, userId);
+        String phone = options.simPhoneNumber.trim();
+        if (hasLine(options)) {
+            phone = VirtualDeviceIdentity.getProfilePhoneNumber(context, packageName, userId, options.simCountryIso);
+            if (phone == null) return false;
+        }
+        return writeOptions(preferences(context).edit(), key, options)
+                .putString(key + "simPhoneNumber", phone).commit();
+    }
+
+    private static boolean hasLine(Options options) {
+        return options.simulateSimProfile && !options.simCarrierName.trim().isEmpty()
+                && options.simOperatorCode.matches("[0-9]{5,6}")
+                && options.simCountryIso.matches("(?i)[a-z]{2}");
+    }
+
+    private static final String CLONE_PREFIX = KEY_PREFIX + "clone:";
+    private static final String PHONE = "simPhoneNumber";
+
+    /** Exclude explicit SIM serials from automatic allocation without editing them. */
+    public static Set<String> configuredIccids(Context context) {
+        Set<String> values = new HashSet<>();
+        for (Map.Entry<String, ?> entry : preferences(context).getAll().entrySet()) {
+            if (entry.getKey().startsWith(CLONE_PREFIX) && entry.getKey().endsWith(":simIccid")
+                    && entry.getValue() instanceof String) {
+                String value = ((String) entry.getValue()).trim();
+                if (!value.isEmpty()) values.add(value);
+            }
+        }
+        return values;
+    }
+
+    /** Read-only for previews. Compare complete international numbers across shared calling plans. */
+    public static synchronized String availablePhoneNumber(Context context, String pkg, int userId,
+            String country, IntFunction<String> generate) {
+        String ownKey = cloneKey(pkg, userId);
+        SharedPreferences prefs = preferences(context);
+        Set<String> taken = new HashSet<>();
+        for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+            String key = entry.getKey();
+            if (key.startsWith(CLONE_PREFIX) && key.endsWith(":" + PHONE)
+                    && !key.equals(ownKey + PHONE) && entry.getValue() instanceof String) {
+                taken.add(((String) entry.getValue()).trim());
+            }
+        }
+        String current = prefs.getString(ownKey + PHONE, "").trim();
+        if (country.equalsIgnoreCase(prefs.getString(ownKey + "simCountryIso", ""))
+                && current.matches("\\+[1-9][0-9]{7,14}") && !taken.contains(current)) {
+            return current;
+        }
+        // Never return a duplicate, even for a saturated small numbering plan.
+        for (int attempt = 0; attempt < 4096; attempt++) {
+            String number = generate.apply(attempt);
+            if (number == null || !taken.contains(number)) return number;
+        }
+        return null;
+    }
+
+    /** Keep the first owner of each legacy line. Repair only missing or repeated lines. */
+    public static synchronized void repairDuplicateLines(Context context) {
+        SharedPreferences prefs = preferences(context);
+        Set<String> seen = new HashSet<>();
+        for (String key : new TreeSet<>(prefs.getAll().keySet())) {
+            if (!key.startsWith(CLONE_PREFIX) || !key.endsWith(":simulateSimProfile")
+                    || !prefs.getBoolean(key, false)) continue;
+            String[] parts = key.split(":");
+            if (parts.length != 5) continue;
+            int userId;
+            try {
+                userId = Integer.parseInt(parts[3]);
+            } catch (NumberFormatException invalidKey) {
+                continue;
+            }
+            Options options = read(context, parts[2], userId);
+            if (!hasLine(options)) continue;
+            String field = cloneKey(parts[2], userId) + PHONE;
+            String number = prefs.getString(field, "").trim();
+            if (number.matches("\\+[1-9][0-9]{7,14}") && seen.add(number)) continue;
+            String replacement = VirtualDeviceIdentity.getProfilePhoneNumber(
+                    context, parts[2], userId, options.simCountryIso);
+            prefs.edit().putString(field, replacement == null ? "" : replacement).commit();
+            if (replacement != null) seen.add(replacement);
+        }
     }
 
     /** Saves or clears the country detected through this clone's configured proxy. */
@@ -96,7 +186,7 @@ public final class CloneNetworkIdentityStore {
         return write(context, packageName, userId, updated);
     }
 
-    public static boolean delete(Context context, String packageName, int userId) {
+    public static synchronized boolean delete(Context context, String packageName, int userId) {
         if (!isValid(context, packageName) || userId < 0) return false;
         String prefix = cloneKey(packageName, userId);
         return preferences(context).edit()

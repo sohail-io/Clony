@@ -427,7 +427,10 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             for (ProviderInfo provider : packageInfo.providers) {
                 if (provider.name == null || !provider.name.endsWith(providerClassSuffix)
                         || provider.authority == null || provider.authority.isEmpty()) continue;
-                return provider.authority.split(";")[0];
+                String candidate = provider.authority.split(";")[0];
+                // When Play services owns this authority, GSF advertises a disabled
+                // placeholder. Keep the real name for the normal per-user lookup.
+                return candidate.endsWith(".do.not.use") ? authority : candidate;
             }
             return authority;
         }
