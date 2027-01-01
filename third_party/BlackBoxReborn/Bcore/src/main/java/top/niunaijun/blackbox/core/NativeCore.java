@@ -51,7 +51,8 @@ public class NativeCore {
     /** Returns zero on success or the failure code supplied by native setup. */
     public static native int configureProxy(
             int type, String host, int port, byte[] username, byte[] password,
-            boolean socksUdpRelayEnabled, boolean remoteDnsEnabled, boolean deferHookInstall);
+            boolean socksUdpRelayEnabled, boolean remoteDnsEnabled, boolean deferHookInstall,
+            boolean useNearBranches);
 
     /** Installs a previously configured proxy after an app's API 35 Application attaches. */
     public static native boolean activateDeferredProxyHooks();

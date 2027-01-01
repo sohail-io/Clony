@@ -1000,7 +1000,7 @@ Java_top_niunaijun_blackbox_core_NativeCore_cloneProxySupportError(JNIEnv*,jclas
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,jint type,jstring host,jint port,jbyteArray user,jbyteArray password,jboolean udpRelayEnabled,jboolean remoteDnsEnabled,jboolean deferHookInstall){
+Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,jint type,jstring host,jint port,jbyteArray user,jbyteArray password,jboolean udpRelayEnabled,jboolean remoteDnsEnabled,jboolean deferHookInstall,jboolean useNearBranches){
  std::lock_guard<std::mutex> lock(configLock);
  const auto started=std::chrono::steady_clock::now();
  __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
@@ -1047,6 +1047,19 @@ Java_top_niunaijun_blackbox_core_NativeCore_configureProxy(JNIEnv* env,jclass,ji
  }
  void* connectAddress=dlsym(RTLD_DEFAULT,"connect");
  if(!connectAddress)return proxyConfigureFailure("resolve_connect_symbol",ENOENT,started);
+ // Android 15 GMS faults at connect and sendmsg with long entry patches.
+ // Use short branches for the whole set, including UDP, and restore on errors.
+#if defined(__aarch64__)
+ struct ScopedNearBranches {
+  bool enabled;
+  explicit ScopedNearBranches(bool active):enabled(active){
+   if(enabled)dobby_enable_near_branch_trampoline();
+  }
+  ~ScopedNearBranches(){
+   if(enabled)dobby_disable_near_branch_trampoline();
+  }
+ } nearBranches(useNearBranches);
+#endif
  if(DobbyHook(connectAddress,(void*)proxyConnect,(void**)&realConnect)!=0)return proxyConfigureFailure("hook_connect",EIO,started);
  __android_log_print(ANDROID_LOG_INFO,PROXY_LOG_TAG,
                      "event=connect_hook_installed target=%p replacement=%p original_trampoline=%p",

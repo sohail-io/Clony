@@ -328,7 +328,9 @@ public class BActivityThread extends IBActivityThread.Stub {
             try {
                 status = NativeCore.configureProxy(nativeProxyType, nativeProxyHost, nativeProxyPort,
                         nativeProxyUser, nativeProxyPassword, relayUdp, remoteDnsEnabled,
-                        deferProxyHookInstall);
+                        deferProxyHookInstall,
+                        Build.VERSION.SDK_INT == Build.VERSION_CODES.VANILLA_ICE_CREAM
+                                && "com.google.android.gms".equals(appConfig.packageName));
             } catch (RuntimeException | LinkageError failure) {
                 Log.e("ClonyCloneProxy", "event=proxy_configure stage=jni exception="
                         + failure.getClass().getName());
