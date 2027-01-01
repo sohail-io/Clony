@@ -403,6 +403,7 @@ public class BActivityThread extends IBActivityThread.Stub {
         try {
             AppComponentFactory componentFactory = ensureDeclaredAppComponentFactory(
                     loadedApk, serviceInfo.applicationInfo);
+            ensureGoogleCheckinChimeraConfig(serviceInfo, serviceIntent, classLoader);
             if (componentFactory != null
                     && componentFactory.getClass() != AppComponentFactory.class) {
                 service = componentFactory.instantiateService(
@@ -461,6 +462,38 @@ public class BActivityThread extends IBActivityThread.Stub {
             }
             Slog.w(TAG, "Service creation failed, but continuing: " + serviceInfo.name + " - " + e.getMessage());
             return null;
+        }
+    }
+
+    private static void ensureGoogleCheckinChimeraConfig(ServiceInfo serviceInfo,
+                                                          Intent serviceIntent,
+                                                          ClassLoader classLoader) {
+        if (serviceInfo == null || serviceIntent == null || classLoader == null
+                || !top.niunaijun.blackbox.core.GmsCore.GMS_PKG.equals(serviceInfo.packageName)
+                || !"com.google.android.gms.chimera.GmsIntentOperationService"
+                        .equals(serviceInfo.name)
+                || !"com.google.android.gms.checkin.CHECKIN_START_ACTION"
+                        .equals(serviceIntent.getAction())) {
+            return;
+        }
+        try {
+            Object binder = serviceIntent.getExtras() == null ? null
+                    : serviceIntent.getExtras().get("__chimera_isolation_binder");
+            if (!(binder instanceof IBinder)) {
+                Slog.w(TAG, "Google check-in Chimera config skipped: isolation binder missing");
+                return;
+            }
+
+            // GMS's component factory imports this binder only in an OS-isolated
+            // process. Virtual services run inside TikViral's regular process, so
+            // load the same config explicitly before Chimera resolves check-in.
+            Class<?> helperClass = Class.forName("agmf", true, classLoader);
+            Method applyConfig = helperClass.getDeclaredMethod("a", Intent.class);
+            applyConfig.setAccessible(true);
+            Object result = applyConfig.invoke(null, serviceIntent);
+            Slog.i(TAG, "Google check-in Chimera config applied=" + Boolean.TRUE.equals(result));
+        } catch (Throwable error) {
+            Slog.e(TAG, "Google check-in Chimera config initialization failed", error);
         }
     }
 

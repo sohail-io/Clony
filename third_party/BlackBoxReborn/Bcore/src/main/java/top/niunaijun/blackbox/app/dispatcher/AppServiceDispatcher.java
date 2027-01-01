@@ -8,6 +8,7 @@ import android.os.Handler;
 import android.os.IBinder;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import top.niunaijun.blackbox.BlackBoxCore;
@@ -35,6 +36,8 @@ public class AppServiceDispatcher {
     private final Map<Intent.FilterComparison, ServiceRecord> mService = new ConcurrentHashMap<>();
     private final Map<Integer, PendingGoogleCheckin> mPendingGoogleCheckins =
             new ConcurrentHashMap<>();
+    private final Set<Integer> mGoogleIntentOperationModuleReadyUsers =
+            ConcurrentHashMap.newKeySet();
 
     public static AppServiceDispatcher get() {
         return sServiceDispatcher;
@@ -84,6 +87,13 @@ public class AppServiceDispatcher {
         }
 
         boolean googleCheckin = isGoogleCheckinStart(stubRecord.mServiceIntent);
+        boolean googleIntentOperationModuleReady = isGoogleIntentOperationModuleReady(
+                stubRecord.mServiceInfo, stubRecord.mServiceIntent);
+        if (googleIntentOperationModuleReady) {
+            mGoogleIntentOperationModuleReadyUsers.add(stubRecord.mUserId);
+            Slog.i(TAG, "Google check-in proxy event=module_ready userId="
+                    + stubRecord.mUserId);
+        }
         if (googleCheckin) {
             Slog.i(TAG, "Google check-in proxy event=delivery userId=" + stubRecord.mUserId
                     + " service=" + stubRecord.mServiceInfo.name
@@ -117,11 +127,13 @@ public class AppServiceDispatcher {
                         + " result=" + i);
                 if (i == Service.START_REDELIVER_INTENT) {
                     rememberGoogleCheckin(stubRecord.mServiceIntent, stubRecord.mUserId);
+                    if (mGoogleIntentOperationModuleReadyUsers.contains(stubRecord.mUserId)) {
+                        retryPendingGoogleCheckin(stubRecord.mUserId);
+                    }
                 }
             }
             BlackBoxCore.getBActivityManager().onStartCommand(proxyIntent, stubRecord.mUserId);
-            if (isGoogleIntentOperationModuleReady(stubRecord.mServiceInfo,
-                    stubRecord.mServiceIntent)) {
+            if (googleIntentOperationModuleReady) {
                 retryPendingGoogleCheckin(stubRecord.mUserId);
             }
             return i;
