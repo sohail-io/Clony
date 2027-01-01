@@ -33,6 +33,10 @@ public class ContentProviderDelegate {
     public static final String TAG = "ContentProviderDelegate";
 
     public static void update(Object holder, String auth) {
+        update(holder, auth, false);
+    }
+
+    public static void update(Object holder, String auth, boolean emptySetupWizardPartnerConfig) {
         IInterface iInterface;
         if (BuildCompat.isOreo()) {
             iInterface = BRContentProviderHolderOreo.get(holder).provider();
@@ -62,7 +66,8 @@ public class ContentProviderDelegate {
                 bContentProvider = new SystemProviderStub().wrapper(iInterface, BlackBoxCore.getHostPkg());
                 break;
             default:
-                bContentProvider = new ContentProviderStub().wrapper(iInterface, BlackBoxCore.getHostPkg());
+                bContentProvider = new ContentProviderStub().wrapper(iInterface,
+                        BlackBoxCore.getHostPkg(), auth, emptySetupWizardPartnerConfig);
                 break;
         }
         if (BuildCompat.isOreo()) {

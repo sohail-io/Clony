@@ -550,7 +550,10 @@ class MainActivity : ComponentActivity() {
                                 val label = activity.label?.toString()?.takeIf(String::isNotBlank) ?: packageName
                                 val icon = activity.getIcon(0).toBitmap(128, 128).asImageBitmap()
                                 val copyUserIds = virtualUsers.asSequence()
-                                    .filter { user -> runtime.isInstalled(packageName, user.id) }
+                                    .filter { user ->
+                                        user.id != GmsCore.GOOGLE_RUNTIME_USER_ID &&
+                                            runtime.isInstalled(packageName, user.id)
+                                    }
                                     .map { it.id }
                                     .sorted()
                                     .toList()
@@ -1315,13 +1318,14 @@ class MainActivity : ComponentActivity() {
                     if (existingCopyCount + copiesToCreate > MAX_COPIES_PER_APP) {
                         error("${tile.label} already has the maximum of $MAX_COPIES_PER_APP copies.")
                     }
-                    var nextId = maxOf(RUNTIME_USER_ID_START, (users.maxOfOrNull { it.id } ?: 0) + 1)
+                    val occupiedUserIds = users.map { it.id }.toMutableSet()
                     val createdUserIds = mutableListOf<Int>()
                     var allGoogleServicesAvailable = true
                     try {
                         repeat(copiesToCreate) { index ->
-                            val user = runtime.createUser(nextId++)
+                            val user = runtime.createUser(GmsCore.nextCloneUserId(occupiedUserIds))
                                 ?: error("The virtual runtime couldn't create copy ${index + 1}.")
+                            occupiedUserIds += user.id
                             createdUserIds += user.id
                             if (VirtualDeviceIdentity.createAndroidId(
                                     this@MainActivity, tile.packageName, user.id
@@ -1847,8 +1851,9 @@ private fun ClonyHomeRedesigned(
     val detailApp = systemApps.firstOrNull { it.packageName == detailPackage }
     val simProfileNumberUserId = remember(apps, editingClone?.virtualUserId) {
         editingClone?.virtualUserId ?: runCatching {
-            val maxUserId = BlackBoxCore.get().getUsers().orEmpty().maxOfOrNull { it.id } ?: 0
-            maxOf(RUNTIME_USER_ID_START, maxUserId + 1)
+            GmsCore.nextCloneUserId(
+                BlackBoxCore.get().getUsers().orEmpty().map { it.id }
+            )
         }.getOrDefault(RUNTIME_USER_ID_START)
     }
     val matchingApps = remember(systemApps, query) {

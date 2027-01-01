@@ -25,9 +25,16 @@ import static android.app.Service.START_NOT_STICKY;
 public class AppServiceDispatcher {
     public static final String TAG = "AppServiceDispatcher";
 
+    private static final String GMS_INTENT_OPERATION_SERVICE =
+            "com.google.android.gms.chimera.GmsIntentOperationService";
+    private static final String CHIMERA_NEW_MODULE_ACTION =
+            "com.google.android.chimera.IntentOperation.NEW_MODULE";
+
     private static final AppServiceDispatcher sServiceDispatcher = new AppServiceDispatcher();
 
     private final Map<Intent.FilterComparison, ServiceRecord> mService = new ConcurrentHashMap<>();
+    private final Map<Integer, PendingGoogleCheckin> mPendingGoogleCheckins =
+            new ConcurrentHashMap<>();
 
     public static AppServiceDispatcher get() {
         return sServiceDispatcher;
@@ -76,9 +83,25 @@ public class AppServiceDispatcher {
             return START_NOT_STICKY;
         }
 
+        boolean googleCheckin = isGoogleCheckinStart(stubRecord.mServiceIntent);
+        if (googleCheckin) {
+            Slog.i(TAG, "Google check-in proxy event=delivery userId=" + stubRecord.mUserId
+                    + " service=" + stubRecord.mServiceInfo.name
+                    + " action=" + stubRecord.mServiceIntent.getAction()
+                    + " categories=" + stubRecord.mServiceIntent.getCategories()
+                    + " chimeraBinder=" + hasChimeraIsolationBinder(stubRecord.mServiceIntent)
+                    + " extras=" + (stubRecord.mServiceIntent.getExtras() == null ? null
+                    : stubRecord.mServiceIntent.getExtras().keySet()));
+        }
+
         Service service = getOrCreateService(stubRecord);
-        if (service == null)
+        if (service == null) {
+            if (googleCheckin) {
+                Slog.e(TAG, "Google check-in proxy event=service_unavailable userId="
+                        + stubRecord.mUserId + " service=" + stubRecord.mServiceInfo.name);
+            }
             return START_NOT_STICKY;
+        }
         stubRecord.mServiceIntent.setExtrasClassLoader(service.getClassLoader());
         ServiceRecord record = findRecord(stubRecord.mServiceIntent);
         synchronized (record) {
@@ -88,12 +111,112 @@ public class AppServiceDispatcher {
         logInstagramServiceEvent("start", stubRecord.mServiceIntent, stubRecord.mStartId);
         try {
             int i = service.onStartCommand(stubRecord.mServiceIntent, flags, stubRecord.mStartId);
+            if (googleCheckin) {
+                Slog.i(TAG, "Google check-in proxy event=service_returned userId="
+                        + stubRecord.mUserId + " service=" + stubRecord.mServiceInfo.name
+                        + " result=" + i);
+                if (i == Service.START_REDELIVER_INTENT) {
+                    rememberGoogleCheckin(stubRecord.mServiceIntent, stubRecord.mUserId);
+                }
+            }
             BlackBoxCore.getBActivityManager().onStartCommand(proxyIntent, stubRecord.mUserId);
+            if (isGoogleIntentOperationModuleReady(stubRecord.mServiceInfo,
+                    stubRecord.mServiceIntent)) {
+                retryPendingGoogleCheckin(stubRecord.mUserId);
+            }
             return i;
         } catch (Throwable e) {
+            if (googleCheckin) {
+                Slog.e(TAG, "Google check-in proxy event=service_exception userId="
+                        + stubRecord.mUserId + " service=" + stubRecord.mServiceInfo.name, e);
+            }
             e.printStackTrace();
         }
         return START_NOT_STICKY;
+    }
+
+    private PendingGoogleCheckin rememberGoogleCheckin(Intent intent, int userId) {
+        PendingGoogleCheckin existing = mPendingGoogleCheckins.get(userId);
+        if (existing != null) {
+            return existing;
+        }
+        PendingGoogleCheckin pending = new PendingGoogleCheckin(new Intent(intent), userId);
+        PendingGoogleCheckin raced = mPendingGoogleCheckins.putIfAbsent(userId, pending);
+        if (raced != null) {
+            return raced;
+        }
+        pending.expiration = () -> mPendingGoogleCheckins.remove(userId, pending);
+        mHandler.postDelayed(pending.expiration, 9000L);
+        return pending;
+    }
+
+    private static boolean isGoogleIntentOperationModuleReady(ServiceInfo serviceInfo,
+                                                               Intent intent) {
+        return serviceInfo != null && intent != null
+                && GMS_INTENT_OPERATION_SERVICE.equals(serviceInfo.name)
+                && CHIMERA_NEW_MODULE_ACTION.equals(intent.getAction());
+    }
+
+    private void retryPendingGoogleCheckin(int userId) {
+        PendingGoogleCheckin pending = mPendingGoogleCheckins.get(userId);
+        if (pending == null || !pending.markRetried()) {
+            return;
+        }
+        mHandler.post(() -> {
+            if (mPendingGoogleCheckins.get(userId) != pending) {
+                return;
+            }
+            try {
+                Slog.i(TAG, "Google check-in proxy event=retry_after_module_ready userId="
+                        + userId);
+                BlackBoxCore.getBActivityManager().startService(
+                        new Intent(pending.intent), null, false, userId);
+            } catch (Throwable error) {
+                Slog.e(TAG, "Google check-in proxy event=retry_failed userId=" + userId,
+                        error);
+            }
+        });
+    }
+
+    public void onGoogleCheckinCompleted(int userId) {
+        PendingGoogleCheckin pending = mPendingGoogleCheckins.remove(userId);
+        if (pending != null && pending.expiration != null) {
+            mHandler.removeCallbacks(pending.expiration);
+            Slog.i(TAG, "Google check-in proxy event=retry_cancelled userId=" + userId);
+        }
+    }
+
+    private static final class PendingGoogleCheckin {
+        final Intent intent;
+        final int userId;
+        Runnable expiration;
+        private boolean retried;
+
+        PendingGoogleCheckin(Intent intent, int userId) {
+            this.intent = intent;
+            this.userId = userId;
+        }
+
+        synchronized boolean markRetried() {
+            if (retried) return false;
+            retried = true;
+            return true;
+        }
+    }
+
+    private static boolean isGoogleCheckinStart(Intent intent) {
+        return intent != null
+                && "com.google.android.gms".equals(BActivityThread.getAppPackageName())
+                && "com.google.android.gms.checkin.CHECKIN_START_ACTION".equals(intent.getAction());
+    }
+
+    private static boolean hasChimeraIsolationBinder(Intent intent) {
+        try {
+            return intent != null && intent.getExtras() != null
+                    && intent.getExtras().containsKey("__chimera_isolation_binder");
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     public void onDestroy() {
@@ -292,7 +415,7 @@ public class AppServiceDispatcher {
                 config = BActivityThread.getAppConfig();
             }
             validateServiceConfig(config, serviceInfo, proxyServiceRecord.mUserId);
-            service = thread.createService(serviceInfo, token);
+            service = thread.createService(serviceInfo, token, intent);
             if (service == null) throw new IllegalStateException("Virtual service creation returned null");
         } catch (Throwable error) {
             Slog.e(TAG, "service_start_failed package=" + serviceInfo.packageName

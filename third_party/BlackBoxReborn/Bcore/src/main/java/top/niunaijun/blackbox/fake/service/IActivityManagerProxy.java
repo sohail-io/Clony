@@ -15,24 +15,31 @@ import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.IBinder;
 import android.os.IInterface;
+import android.os.Binder;
+import android.os.Bundle;
 import android.util.Log;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.Array;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Objects;
 
 import black.android.app.BRActivityManagerNative;
 import black.android.app.BRActivityManagerOreo;
+import black.android.app.BRIActivityManagerContentProviderHolder;
 import black.android.app.BRLoadedApkReceiverDispatcher;
 import black.android.app.BRLoadedApkReceiverDispatcherInnerReceiver;
 import black.android.app.BRLoadedApkServiceDispatcher;
 import black.android.app.BRLoadedApkServiceDispatcherInnerConnection;
+import black.android.content.BRContentProviderHolderOreo;
 import black.android.content.BRContentProviderNative;
 import black.android.content.pm.BRUserInfo;
 import black.android.util.BRSingleton;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.app.dispatcher.AppServiceDispatcher;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
 import top.niunaijun.blackbox.core.system.accounts.BAccountManagerService;
 import top.niunaijun.blackbox.entity.AppConfig;
@@ -57,6 +64,7 @@ import top.niunaijun.blackbox.utils.MethodParameterUtils;
 import top.niunaijun.blackbox.utils.HostRuntimePermissions;
 import top.niunaijun.blackbox.utils.Reflector;
 import top.niunaijun.blackbox.utils.compat.ActivityManagerCompat;
+import top.niunaijun.blackbox.utils.compat.BundleCompat;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
 import top.niunaijun.blackbox.utils.compat.ParceledListSliceCompat;
 import top.niunaijun.blackbox.utils.compat.TaskDescriptionCompat;
@@ -71,6 +79,8 @@ import static android.content.pm.PackageManager.PERMISSION_GRANTED;
 @ScanClass(ActivityManagerCommonProxy.class)
 public class IActivityManagerProxy extends ClassInvocationStub {
     public static final String TAG = "ActivityManagerStub";
+    private static final String SETUPWIZARD_PARTNER_AUTHORITY =
+            "com.google.android.setupwizard.partner";
 
     @Override
     protected Object getWho() {
@@ -143,7 +153,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 boolean googleProviderAuthority = providerAuthority.contains("com.google.android.gms")
                         || authority.contains("com.android.vending")
                         || authority.contains("com.google.android.gsf")
-                        || "com.google.android.setupwizard.partner".equals(authority)
+                        || SETUPWIZARD_PARTNER_AUTHORITY.equals(authority)
                         || "com.google.settings".equals(authority);
                 ProviderInfo virtualGoogleProvider = googleProviderAuthority
                         ? BlackBoxCore.getBPackageManager().resolveContentProvider(
@@ -177,6 +187,12 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                         }
                         if (virtualGoogleProvider != null) break;
                     }
+                }
+
+                if (shouldUseSetupWizardPartnerProviderFallback(authority,
+                        virtualGoogleProvider != null, hostHasSetupWizardPartnerProvider())) {
+                    return getSetupWizardPartnerProviderFallback(who, method, args, authIndex,
+                            authority);
                 }
 
                 if (BuildCompat.isQ()) {
@@ -241,6 +257,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     }
 
                     IBinder providerBinder = null;
+                    int providerBpid = -1;
                     if (BActivityThread.getAppPid() != -1) {
                         AppConfig appConfig = BlackBoxCore.getBActivityManager()
                                 .initProcess(
@@ -253,6 +270,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                                     + " userId=" + BActivityThread.getUserId());
                             return null;
                         }
+                        providerBpid = appConfig.bpid;
                         if (appConfig.bpid != BActivityThread.getAppPid()) {
                             providerBinder = BlackBoxCore.getBActivityManager()
                                     .acquireContentProviderClient(providerInfo);
@@ -280,6 +298,16 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                                                     BRContentProviderNative.get().asInterface(providerBinder),
                                                     providerInfo.packageName,
                                                     providerInfo.authority));
+                    if (providerBpid == BActivityThread.getAppPid()
+                            && "com.google.android.gm".equals(providerInfo.packageName)) {
+                        // Gmail can query its own SAPI provider from a background cursor loader.
+                        // The proxy provider shares the clone process, so ActivityManager returns
+                        // a local holder without a ContentProviderConnection. Mark that holder as
+                        // local to keep API 35 from calling refContentProvider(null, ...).
+                        Reflector.with(content).field("noReleaseNeeded").set(true);
+                        Slog.i(TAG, "Using local Gmail provider holder authority="
+                                + providerInfo.authority);
+                    }
                 }
 
                 return content;
@@ -293,6 +321,92 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 if (authority.equals(candidate)) return true;
             }
             return false;
+        }
+
+        public static boolean shouldUseSetupWizardPartnerProviderFallback(String authority,
+                boolean virtualProviderAvailable, boolean hostProviderAvailable) {
+            return SETUPWIZARD_PARTNER_AUTHORITY.equals(authority)
+                    && !virtualProviderAvailable && !hostProviderAvailable;
+        }
+
+        private static boolean hostHasSetupWizardPartnerProvider() {
+            try {
+                Context context = BlackBoxCore.getContext();
+                return context != null && context.getPackageManager()
+                        .resolveContentProvider(SETUPWIZARD_PARTNER_AUTHORITY, 0) != null;
+            } catch (Throwable error) {
+                Slog.w(TAG, "Could not check the device SetupWizard partner provider", error);
+                return false;
+            }
+        }
+
+        private static Object getSetupWizardPartnerProviderFallback(Object who, Method method,
+                Object[] args, int authorityIndex, String requestedAuthority) throws Throwable {
+            Object[] fallbackArgs = setupWizardFallbackArguments(
+                    args, authorityIndex, BlackBoxCore.getHostPkg());
+            Object holder = method.invoke(who, fallbackArgs);
+            if (holder == null) return null;
+
+            ProviderInfo settingsProvider = (ProviderInfo) Reflector.with(holder).field("info").get();
+            if (settingsProvider == null) return holder;
+            ProviderInfo partnerProvider = new ProviderInfo(settingsProvider);
+            partnerProvider.authority = requestedAuthority;
+            Reflector.with(holder).field("info").set(partnerProvider);
+            IInterface emptyProvider = createEmptySetupWizardPartnerProvider();
+            if (BuildCompat.isOreo()) {
+                BRContentProviderHolderOreo.get(holder)._set_provider(emptyProvider);
+            } else {
+                BRIActivityManagerContentProviderHolder.get(holder)._set_provider(emptyProvider);
+            }
+            Slog.i(TAG, "Using local empty SetupWizard partner config provider");
+            return holder;
+        }
+
+        public static IInterface createEmptySetupWizardPartnerProvider() {
+            try {
+                Class<?> providerInterface = Class.forName("android.content.IContentProvider");
+                IBinder binder = new Binder();
+                Object provider = java.lang.reflect.Proxy.newProxyInstance(
+                        providerInterface.getClassLoader(), new Class<?>[]{providerInterface},
+                        (proxy, method, args) -> {
+                            String methodName = method.getName();
+                            if ("asBinder".equals(methodName)) return binder;
+                            if ("call".equals(methodName)) return new Bundle();
+                            Class<?> returnType = method.getReturnType();
+                            if (returnType == void.class) return null;
+                            if (returnType == boolean.class) return false;
+                            if (returnType == byte.class) return (byte) 0;
+                            if (returnType == short.class) return (short) 0;
+                            if (returnType == int.class) return 0;
+                            if (returnType == long.class) return 0L;
+                            if (returnType == float.class) return 0f;
+                            if (returnType == double.class) return 0d;
+                            if (returnType == char.class) return '\0';
+                            if (returnType.isArray()) {
+                                return Array.newInstance(returnType.getComponentType(), 0);
+                            }
+                            return null;
+                        });
+                return (IInterface) provider;
+            } catch (Throwable error) {
+                throw new IllegalStateException(
+                        "Could not create local SetupWizard partner config provider", error);
+            }
+        }
+
+        public static Object[] setupWizardFallbackArguments(Object[] args, int authorityIndex,
+                String hostPackage) {
+            if (args == null || authorityIndex < 0 || authorityIndex >= args.length) {
+                return args;
+            }
+            Object[] fallbackArgs = args.clone();
+            if (BuildCompat.isQ() && fallbackArgs.length > 1 && hostPackage != null) {
+                // The virtual GMS package name cannot pass the host Binder UID's
+                // package check when the Settings provider is acquired directly.
+                fallbackArgs[1] = hostPackage;
+            }
+            fallbackArgs[authorityIndex] = "settings";
+            return fallbackArgs;
         }
 
         /** Maps pre-privacy GSF aliases to the actual provider authorities in newer GSF APKs. */
@@ -355,7 +469,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         }
 
         String authority = (String) args[0];
-        boolean setupWizardProvider = "com.google.android.setupwizard.partner".equals(authority);
+        boolean setupWizardProvider = SETUPWIZARD_PARTNER_AUTHORITY.equals(authority);
         if (!setupWizardProvider) {
             return method.invoke(who, args);
         }
@@ -364,6 +478,11 @@ public class IActivityManagerProxy extends ClassInvocationStub {
         int hostUserId = BlackBoxCore.getHostUserId();
         if (requestedUserId != hostUserId) {
             args[1] = hostUserId;
+        }
+
+        if (!GetContentProvider.hostHasSetupWizardPartnerProvider()) {
+            return GetContentProvider.getSetupWizardPartnerProviderFallback(
+                    who, method, args, 0, authority);
         }
 
         Object content = method.invoke(who, args);
@@ -385,9 +504,9 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             int callerUserId = BActivityThread.getUserId();
             boolean googleCheckin = isGoogleCheckinRequestFromGms(
                     intent, BActivityThread.getAppPackageName());
-            // Device check-in state belongs to the persistent Google runtime, shared by
-            // Gmail copies. Starting it in each copy creates a fresh, isolated GMS
-            // install whose pre-add check-in cannot reuse the device's registered state.
+            // Run check-in in the clone that started the account flow. GMS/GSF
+            // storage is already shared through the reserved runtime dataDir; the
+            // virtual service itself still needs the requesting clone's user context.
             int userId = resolveServiceUserId(intent, BActivityThread.getAppPackageName(), callerUserId);
             ResolveInfo resolveInfo = BlackBoxCore.getBPackageManager()
                     .resolveService(intent, 0, resolvedType, userId);
@@ -406,10 +525,15 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             }
 
             if (googleCheckin) {
+                ensureGoogleCheckinIsolationBinder(intent);
                 Slog.i(TAG, "google_checkin_service_start route=virtual userId=" + userId
                         + " callerUserId=" + callerUserId
                         + " action=" + intent.getAction()
-                        + " component=" + resolveInfo.serviceInfo.name);
+                        + " component=" + resolveInfo.serviceInfo.name
+                        + " categories=" + intent.getCategories()
+                        + " chimeraBinder=" + hasChimeraIsolationBinder(intent)
+                        + " extras=" + (intent.getExtras() == null ? null
+                        : intent.getExtras().keySet()));
             }
 
             int requireForegroundIndex = getRequireForeground();
@@ -432,6 +556,61 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                     && "com.google.android.gms.checkin.CHECKIN_START_ACTION".equals(intent.getAction());
         }
 
+        private static boolean hasChimeraIsolationBinder(Intent intent) {
+            try {
+                return intent != null && intent.getExtras() != null
+                        && intent.getExtras().containsKey("__chimera_isolation_binder");
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        private static void ensureGoogleCheckinIsolationBinder(Intent intent) {
+            if (hasChimeraIsolationBinder(intent)) {
+                return;
+            }
+            try {
+                // GMS builds the targeted CheckinIntentOperation intent without its
+                // process-local Chimera config provider binder. The virtual service
+                // path must forward this binder explicitly for the factory to load
+                // the isolated operation implementation.
+                ClassLoader classLoader = BActivityThread.getApplicationClassLoader();
+                // The DEX descriptor is "Lagmf;": its leading L marks an object
+                // type, so the actual default-package Java class name is "agmf".
+                Class<?> helperClass = Class.forName("agmf", true, classLoader);
+                Field binderField = helperClass.getDeclaredField("a");
+                binderField.setAccessible(true);
+                Object provider = binderField.get(null);
+                IBinder binder = provider instanceof IBinder
+                        ? (IBinder) provider
+                        : provider instanceof IInterface ? ((IInterface) provider).asBinder() : null;
+                if (binder == null && provider != null) {
+                    try {
+                        Method asBinder = provider.getClass().getMethod("asBinder");
+                        Object value = asBinder.invoke(provider);
+                        if (value instanceof IBinder) binder = (IBinder) value;
+                    } catch (NoSuchMethodException ignored) {
+                        // Report the provider type below; older GMS builds may expose a Binder directly.
+                    }
+                }
+                if (binder == null) {
+                    Slog.e(TAG, "google_checkin_chimera_binder unavailable; unexpected provider type="
+                            + (provider == null ? "null" : provider.getClass().getName()));
+                    return;
+                }
+                Bundle extras = intent.getExtras();
+                if (extras == null) {
+                    extras = new Bundle();
+                }
+                BundleCompat.putBinder(extras, "__chimera_isolation_binder", binder);
+                intent.replaceExtras(extras);
+                Slog.i(TAG, "google_checkin_chimera_binder attached from GMS process provider type="
+                        + provider.getClass().getName());
+            } catch (Throwable error) {
+                Slog.e(TAG, "google_checkin_chimera_binder attachment failed", error);
+            }
+        }
+
         public static boolean isGoogleCheckinRequestFromGms(Intent intent, String callerPackage) {
             return isGoogleCheckinStart(intent)
                     && top.niunaijun.blackbox.core.GmsCore.GMS_PKG.equals(callerPackage);
@@ -439,9 +618,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         public static int resolveServiceUserId(Intent intent, String callerPackage,
                                                int callerUserId) {
-            return isGoogleCheckinRequestFromGms(intent, callerPackage)
-                    ? top.niunaijun.blackbox.core.GmsCore.GOOGLE_RUNTIME_USER_ID
-                    : callerUserId;
+            return callerUserId;
         }
 
         public int getRequireForeground() {
@@ -817,10 +994,19 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             int intentIndex = getIntentIndex(args);
             Intent intent = (Intent) args[intentIndex];
             String resolvedType = (String) args[intentIndex + 1];
-            Intent proxyIntent = BlackBoxCore.getBActivityManager().sendBroadcast(intent, resolvedType, BActivityThread.getUserId());
+            int sourceUserId = BActivityThread.getUserId();
+            if (isGoogleCheckinCompletion(intent,
+                    BActivityThread.getAppPackageName())) {
+                Slog.i(TAG, "google_checkin_complete_broadcast userId="
+                        + sourceUserId + " extras="
+                        + (intent.getExtras() == null ? null : intent.getExtras().keySet()));
+                AppServiceDispatcher.get().onGoogleCheckinCompleted(sourceUserId);
+            }
+            Intent proxyIntent = BlackBoxCore.getBActivityManager()
+                    .sendBroadcast(intent, resolvedType, sourceUserId);
             if (proxyIntent != null) {
                 proxyIntent.setExtrasClassLoader(BActivityThread.getApplicationClassLoader());
-                ProxyBroadcastRecord.saveStub(proxyIntent, intent, BActivityThread.getUserId());
+                ProxyBroadcastRecord.saveStub(proxyIntent, intent, sourceUserId);
                 args[intentIndex] = proxyIntent;
             }
 
@@ -831,14 +1017,16 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             if (userIndex >= 0 && args[userIndex] instanceof Integer) {
                 args[userIndex] = rewriteBroadcastUser((Integer) args[userIndex], hostUserId());
             }
-            
             for (int i = 0; i < args.length; i++) {
-                Object o = args[i];
-                if (o instanceof String[]) {
-                    args[i] = null;
-                }
+                if (args[i] instanceof String[]) args[i] = null;
             }
             return method.invoke(who, args);
+        }
+
+        public static boolean isGoogleCheckinCompletion(Intent intent, String callerPackage) {
+            return intent != null
+                    && "com.google.android.gms".equals(callerPackage)
+                    && "com.google.android.checkin.CHECKIN_COMPLETE".equals(intent.getAction());
         }
 
         public static int hostUserId() {
@@ -906,7 +1094,18 @@ public class IActivityManagerProxy extends ClassInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            return 0;
+            if (!shouldDispatchGoogleIntentSenderToHost(BActivityThread.getAppPackageName())) {
+                return 0;
+            }
+            Slog.i(TAG, "google_intent_sender_dispatch caller="
+                    + BActivityThread.getAppPackageName() + " userId="
+                    + BActivityThread.getUserId() + " argCount="
+                    + (args == null ? 0 : args.length));
+            return method.invoke(who, args);
+        }
+
+        public static boolean shouldDispatchGoogleIntentSenderToHost(String callerPackage) {
+            return top.niunaijun.blackbox.core.GmsCore.GMS_PKG.equals(callerPackage);
         }
     }
 

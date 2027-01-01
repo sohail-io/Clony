@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import top.niunaijun.blackbox.BlackBoxCore
+import top.niunaijun.blackbox.core.GmsCore
 
 internal data class ClonePackageUpdate(
     val packageName: String,
@@ -58,7 +59,9 @@ internal object ClonePackageUpdater {
         }.onFailure { Log.e(TAG, "scan failed to read host launchable apps", it) }.getOrDefault(emptySet())
         val cloneUsersByPackage = runtime.getUsers().orEmpty()
             .asSequence()
-            .filter { it.id >= RUNTIME_USER_ID_START }
+            .filter {
+                it.id >= RUNTIME_USER_ID_START && it.id != GmsCore.GOOGLE_RUNTIME_USER_ID
+            }
             .flatMap { user ->
                 runCatching { runtime.getInstalledPackages(0, user.id).orEmpty() }
                     .onFailure { Log.e(TAG, "scan failed to read virtual packages userId=" + user.id, it) }
@@ -131,7 +134,9 @@ internal object ClonePackageUpdater {
     }
 
     fun isLaunchableClone(context: Context, packageName: String, userId: Int): Boolean {
-        if (userId < RUNTIME_USER_ID_START || packageName == context.packageName) return false
+        if (userId < RUNTIME_USER_ID_START || userId == GmsCore.GOOGLE_RUNTIME_USER_ID ||
+            packageName == context.packageName
+        ) return false
         val hasHostLauncherActivity = runCatching {
             context.getSystemService(LauncherApps::class.java)
                 .getActivityList(packageName, Process.myUserHandle())

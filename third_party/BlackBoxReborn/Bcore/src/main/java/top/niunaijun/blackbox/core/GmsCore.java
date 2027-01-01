@@ -3,14 +3,19 @@ package top.niunaijun.blackbox.core;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 
+import java.io.File;
+import java.io.IOException;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.Set;
 
 import top.niunaijun.blackbox.BlackBoxCore;
+import top.niunaijun.blackbox.core.env.BEnvironment;
 import top.niunaijun.blackbox.core.network.CloneProxyConfig;
 import top.niunaijun.blackbox.core.network.CloneProxyStore;
 import top.niunaijun.blackbox.entity.am.RunningAppProcessInfo;
 import top.niunaijun.blackbox.entity.pm.InstallResult;
+import top.niunaijun.blackbox.utils.FileUtils;
 import top.niunaijun.blackbox.utils.Slog;
 
 
@@ -22,8 +27,11 @@ public class GmsCore {
     public static final String GMS_PKG = "com.google.android.gms";
     public static final String GSF_PKG = "com.google.android.gsf";
     public static final String VENDING_PKG = "com.android.vending";
-    /** Virtual user whose Google services state survives individual clone deletion. */
-    public static final int GOOGLE_RUNTIME_USER_ID = 1;
+    /** Reserved virtual user whose Google services state survives clone deletion. */
+    public static final int GOOGLE_RUNTIME_USER_ID = 10000;
+    private static final int LEGACY_GOOGLE_RUNTIME_USER_ID = 1;
+    private static final String GOOGLE_RUNTIME_MIGRATION_MARKER =
+            "google-runtime-data-migrated-to-user-10000";
 
     static {
         GOOGLE_APP.add(VENDING_PKG);
@@ -60,6 +68,15 @@ public class GmsCore {
 
     public static boolean isGoogleAppOrService(String str) {
         return GOOGLE_APP.contains(str) || GOOGLE_SERVICE.contains(str);
+    }
+
+    public static int nextCloneUserId(Collection<Integer> occupiedUserIds) {
+        int candidate = 1;
+        while (candidate == GOOGLE_RUNTIME_USER_ID
+                || (occupiedUserIds != null && occupiedUserIds.contains(candidate))) {
+            candidate++;
+        }
+        return candidate;
     }
 
     private static InstallResult installPackages(Set<String> list, int userId) {
@@ -121,6 +138,11 @@ public class GmsCore {
                     "Google Play services is not installed on this device.");
         }
 
+        InstallResult migrationResult = migrateLegacyGoogleRuntimeData(blackBoxCore);
+        if (!migrationResult.success) {
+            return migrationResult;
+        }
+
         // Google account setup depends on more than GMS and GSF. In particular,
         // Android 15's add-account flow queries the SetupWizard partner provider
         // before check-in, and GSF login supplies the account bridge used by GMS.
@@ -157,6 +179,59 @@ public class GmsCore {
             }
         }
         return result;
+    }
+
+    private static InstallResult migrateLegacyGoogleRuntimeData(BlackBoxCore blackBoxCore) {
+        File marker = new File(BEnvironment.getSystemDir(), GOOGLE_RUNTIME_MIGRATION_MARKER);
+        if (marker.isFile()) return new InstallResult();
+
+        try {
+            for (top.niunaijun.blackbox.core.system.user.BUserInfo user
+                    : blackBoxCore.getUsers()) {
+                blackBoxCore.stopPackage(GMS_PKG, user.id);
+                blackBoxCore.stopPackage(GSF_PKG, user.id);
+            }
+
+            for (String packageName : new String[]{GMS_PKG, GSF_PKG}) {
+                copyDirectory(BEnvironment.getDataDir(packageName, LEGACY_GOOGLE_RUNTIME_USER_ID),
+                        BEnvironment.getDataDir(packageName, GOOGLE_RUNTIME_USER_ID));
+                copyDirectory(BEnvironment.getDeDataDir(packageName, LEGACY_GOOGLE_RUNTIME_USER_ID),
+                        BEnvironment.getDeDataDir(packageName, GOOGLE_RUNTIME_USER_ID));
+            }
+
+            FileUtils.mkdirs(marker.getParentFile());
+            FileUtils.writeToFile(new byte[]{1}, marker);
+            Slog.i(TAG, "Migrated shared Google service data to reserved userId="
+                    + GOOGLE_RUNTIME_USER_ID);
+            return new InstallResult();
+        } catch (Throwable error) {
+            Slog.e(TAG, "Could not migrate shared Google service data to reserved userId="
+                    + GOOGLE_RUNTIME_USER_ID, error);
+            return new InstallResult().installError(GMS_PKG,
+                    "Couldn't preserve Google sign-in state while preparing the runtime.");
+        }
+    }
+
+    private static void copyDirectory(File source, File target) throws IOException {
+        if (!source.exists()) return;
+        if (source.isFile()) {
+            FileUtils.mkdirs(target.getParentFile());
+            FileUtils.copyFile(source, target);
+            target.setLastModified(source.lastModified());
+            return;
+        }
+        if (!source.isDirectory()) return;
+
+        FileUtils.mkdirs(target);
+        File[] children = source.listFiles();
+        if (children == null) {
+            throw new IOException("Couldn't read Google service data directory "
+                    + source.getAbsolutePath());
+        }
+        for (File child : children) {
+            copyDirectory(child, new File(target, child.getName()));
+        }
+        target.setLastModified(source.lastModified());
     }
 
     private static void syncGoogleRuntimeProxy(String sourcePackage, int sourceUserId,

@@ -1,23 +1,31 @@
 package top.niunaijun.blackbox.fake.delegate;
 
+import android.accounts.Account;
 import android.app.Activity;
 import android.app.Application;
 import android.app.AppComponentFactory;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
 import android.content.pm.ActivityInfo;
 import android.os.Bundle;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.os.Parcelable;
 import android.os.PersistableBundle;
 import android.view.View;
 import android.util.Log;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Proxy;
 import java.lang.reflect.Array;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -31,6 +39,7 @@ import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.app.CloneStaticTextOverlay;
 import top.niunaijun.blackbox.app.VirtualNewIntentDispatcher;
 import top.niunaijun.blackbox.core.NativeCore;
+import top.niunaijun.blackbox.fake.frameworks.BAccountManager;
 import top.niunaijun.blackbox.fake.hook.HookManager;
 import top.niunaijun.blackbox.fake.hook.IInjectHook;
 import top.niunaijun.blackbox.fake.service.HCallbackProxy;
@@ -42,6 +51,7 @@ import top.niunaijun.blackbox.utils.compat.ActivityCompat;
 import top.niunaijun.blackbox.utils.compat.ActivityManagerCompat;
 import top.niunaijun.blackbox.utils.compat.BundleCompat;
 import top.niunaijun.blackbox.utils.compat.ContextCompat;
+import top.niunaijun.blackbox.utils.compat.GoogleStatsCompat;
 
 public final class AppInstrumentation extends BaseInstrumentationDelegate implements IInjectHook {
 
@@ -68,6 +78,8 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             "com.google.android.gms.auth.api.signin.internal.SignInHubActivity";
     private static final String GOOGLE_SIGN_IN_CONFIGURATION_CLASS =
             "com.google.android.gms.auth.api.signin.internal.SignInConfiguration";
+    private static final String GMAIL_MAIL_ACTIVITY =
+            "com.google.android.gm.ui.MailActivityGmail";
 
     private static final Map<String, AppComponentFactory> APP_COMPONENT_FACTORIES =
             new ConcurrentHashMap<>();
@@ -598,6 +610,37 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             parcel.setDataPosition(0);
             Intent refreshed = Intent.CREATOR.createFromParcel(parcel);
             setIntentExtrasClassLoader(refreshed, parcelableLoader);
+            boolean hasPendingChanges = refreshed.hasExtra("pending-changes");
+            boolean hasTourState = refreshed.hasExtra("tour-state");
+            int tourAccountCount = getGmailWelcomeAccountCount(refreshed);
+            Account[] storedGoogleAccounts = BAccountManager.get().getAccountsAsUser("com.google");
+            boolean hasStoredGoogleAccount = storedGoogleAccounts != null
+                    && storedGoogleAccounts.length > 0;
+            if (shouldReloadEmptyGmailWelcomeState(hasPendingChanges, hasTourState,
+                    tourAccountCount, hasStoredGoogleAccount)) {
+                // Gmail's cache provider can still be empty when the add-account flow returns,
+                // even though the virtual AccountManager has committed the Google account.
+                // Build the small welcome snapshot directly so the setup adapter can render
+                // the committed account and let its normal completion path open the inbox.
+                Parcelable recoveredState = buildGmailWelcomeState(parcelableLoader,
+                        storedGoogleAccounts, getGmailWelcomeStateFlag(refreshed, parcelableLoader));
+                if (recoveredState != null) {
+                    refreshed.putExtra("tour-state", recoveredState);
+                    int recoveredCount = getGmailWelcomeAccountCount(refreshed);
+                    Log.i(TAG, "Recovered Gmail setup snapshot accounts=" + recoveredCount
+                            + " stored=" + storedGoogleAccounts.length);
+                } else {
+                    refreshed.removeExtra("tour-state");
+                    Log.w(TAG, "Could not build Gmail setup snapshot; requesting cache reload");
+                }
+                if (state != null) {
+                    state.remove("pending-changes");
+                    state.remove("android:fragments");
+                    state.remove("android:support:fragments");
+                }
+                Log.i(TAG, "Reloading empty Gmail setup state because an account is available"
+                        + " savedActivityState=" + (state != null));
+            }
             activity.setIntent(refreshed);
             if (state != null) state.setClassLoader(parcelableLoader);
             Log.i(TAG, "Rehydrated Gmail setup Intent loader=" + loaderName(parcelableLoader)
@@ -612,6 +655,384 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         } finally {
             parcel.recycle();
         }
+    }
+
+    private static Parcelable buildGmailWelcomeState(ClassLoader classLoader, Account[] accounts,
+                                                       boolean keepWelcomeFlag) {
+        if (classLoader == null || accounts == null || accounts.length == 0) return null;
+        try {
+            Class<?> stateClass = Class.forName(
+                    "com.google.android.gm.welcome.WelcomeTourState", true, classLoader);
+            Class<?> accountStateClass = Class.forName(
+                    "com.google.android.gm.welcome.WelcomeTourState$AccountState", true,
+                    classLoader);
+            ArrayList<Object> entries = new ArrayList<>();
+            // Gmail can return an empty account-cache snapshot while its provider loader is
+            // still refreshing. Keep the committed virtual accounts in the welcome state.
+            for (Account account : accounts) {
+                entries.add(buildGmailWelcomeAccountState(classLoader, account));
+            }
+
+            Object accountStates = Array.newInstance(accountStateClass, entries.size());
+            for (int index = 0; index < entries.size(); index++) {
+                Array.set(accountStates, index, entries.get(index));
+            }
+
+            Constructor<?> stateConstructor = stateClass.getDeclaredConstructor(
+                    boolean.class, accountStates.getClass());
+            stateConstructor.setAccessible(true);
+            Log.i(TAG, "Built Gmail setup snapshot accountCount=" + entries.size());
+            return (Parcelable) stateConstructor.newInstance(keepWelcomeFlag, accountStates);
+        } catch (Throwable error) {
+            Log.e(TAG, "Could not create Gmail setup snapshot from saved accounts", error);
+            return null;
+        }
+    }
+
+    private static Object buildGmailWelcomeAccountState(ClassLoader classLoader, Account account)
+            throws Exception {
+        Class<?> accountStateClass = Class.forName(
+                "com.google.android.gm.welcome.WelcomeTourState$AccountState", true,
+                classLoader);
+        Constructor<?> constructor = accountStateClass.getDeclaredConstructor(
+                String.class, Account.class, String.class, int.class, int.class);
+        constructor.setAccessible(true);
+        String label = account.name;
+        String storedLabel = BAccountManager.get().getUserData(account, "displayName");
+        if (storedLabel != null && !storedLabel.trim().isEmpty()) label = storedLabel;
+        return constructor.newInstance(account.name, account, label, 0, -1);
+    }
+
+    private static boolean getGmailWelcomeStateFlag(Intent intent, ClassLoader classLoader) {
+        if (intent == null || !intent.hasExtra("tour-state")) return false;
+        try {
+            setIntentExtrasClassLoader(intent, classLoader);
+            Object tourState = intent.getParcelableExtra("tour-state");
+            if (tourState == null) return false;
+            Field welcomeFlag = tourState.getClass().getDeclaredField("a");
+            welcomeFlag.setAccessible(true);
+            return welcomeFlag.getBoolean(tourState);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean shouldReloadEmptyGmailWelcomeState(boolean hasPendingChanges,
+                                                              boolean hasTourState,
+                                                              int tourAccountCount,
+                                                              boolean hasStoredGoogleAccount) {
+        return !hasPendingChanges && hasTourState && tourAccountCount == 0
+                && hasStoredGoogleAccount;
+    }
+
+    private static int getGmailWelcomeAccountCount(Intent intent) {
+        if (intent == null || !intent.hasExtra("tour-state")) return -1;
+        try {
+            Object tourState = intent.getParcelableExtra("tour-state");
+            if (tourState == null) return -1;
+            Field accountStates = tourState.getClass().getDeclaredField("b");
+            accountStates.setAccessible(true);
+            Object value = accountStates.get(tourState);
+            if (value instanceof Collection) return ((Collection<?>) value).size();
+            if (value != null && value.getClass().isArray()) return Array.getLength(value);
+        } catch (Throwable ignored) {
+            // Leave the supplied snapshot untouched when its implementation is unavailable.
+        }
+        return -1;
+    }
+
+    public static boolean shouldRestoreGmailSetupAccounts(int visibleAccountCount,
+                                                           int storedAccountCount) {
+        return visibleAccountCount == 0 && storedAccountCount > 0;
+    }
+
+    private static void preserveGmailSetupAccounts(Activity activity) {
+        if (activity == null || !"com.google.android.gm".equals(activity.getPackageName())
+                || !"com.google.android.gm.welcome.SetupAddressesActivity"
+                        .equals(activity.getClass().getName())) {
+            return;
+        }
+        Intent intent = activity.getIntent();
+        ClassLoader classLoader = activity.getClass().getClassLoader();
+        if (intent == null || classLoader == null || !intent.hasExtra("tour-state")) return;
+
+        try {
+            setIntentExtrasClassLoader(intent, classLoader);
+            android.app.FragmentManager fragmentManager = activity.getFragmentManager();
+            fragmentManager.executePendingTransactions();
+            for (android.app.Fragment fragment : fragmentManager.getFragments()) {
+                if (!"com.google.android.gm.welcome.SetupAddressesFragment"
+                        .equals(fragment.getClass().getName())) continue;
+
+                Field adapterField = findField(fragment.getClass(), "a");
+                Object adapter = adapterField.get(fragment);
+                if (adapter == null) return;
+                Field itemsField = findField(adapter.getClass(), "c");
+                java.lang.reflect.Method getCount = adapter.getClass().getMethod("getCount");
+                java.lang.reflect.Method notifyDataSetChanged = adapter.getClass()
+                        .getMethod("notifyDataSetChanged");
+                java.lang.reflect.Method registerObserver = adapter.getClass()
+                        .getMethod("registerDataSetObserver", android.database.DataSetObserver.class);
+                android.database.DataSetObserver observer = new android.database.DataSetObserver() {
+                    private boolean restoring;
+
+                    @Override
+                    public void onChanged() {
+                        if (restoring) return;
+                        try {
+                            int visibleCount = ((Number) getCount.invoke(adapter)).intValue();
+                            Account[] storedAccounts = BAccountManager.get()
+                                    .getAccountsAsUser("com.google");
+                            int storedCount = storedAccounts == null ? 0 : storedAccounts.length;
+                            if (!shouldRestoreGmailSetupAccounts(visibleCount,
+                                    storedCount)) return;
+                            ArrayList<Object> currentAccounts = new ArrayList<>();
+                            for (Account account : storedAccounts) {
+                                if (account != null && "com.google".equals(account.type)) {
+                                    currentAccounts.add(buildGmailWelcomeAccountState(
+                                            classLoader, account));
+                                }
+                            }
+                            if (currentAccounts.isEmpty()) return;
+                            Object itemsValue = itemsField.get(adapter);
+                            if (!(itemsValue instanceof List)) return;
+                            restoring = true;
+                            ((List<Object>) itemsValue).addAll(currentAccounts);
+                            notifyDataSetChanged.invoke(adapter);
+                            Log.i(TAG, "Restored Gmail setup rows after empty account refresh count="
+                                    + currentAccounts.size());
+                        } catch (Throwable error) {
+                            Log.w(TAG, "Could not restore saved Gmail setup rows", error);
+                        } finally {
+                            restoring = false;
+                        }
+                    }
+                };
+                registerObserver.invoke(adapter, observer);
+                observer.onChanged();
+                Log.i(TAG, "Watching Gmail setup account list for saved virtual accounts");
+                return;
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "Could not attach Gmail setup account recovery", error);
+        }
+    }
+
+    /**
+     * Gmail's account picker can refresh to an empty list in a cloned process even after
+     * AccountManager and Gmail's cached account provider have recovered the virtual account.
+     * MailActivityGmail only creates its inbox controller for the provider URI saved as
+     * MailAppProvider.lastViewedAccount, so seed that value from the validated cache before
+     * Gmail's own onResume reads it.
+     */
+    private static void ensureGmailInboxAccount(Activity activity) {
+        if (activity == null || !"com.google.android.gm".equals(activity.getPackageName())
+                || !GMAIL_MAIL_ACTIVITY.equals(activity.getClass().getName())) {
+            return;
+        }
+        try {
+            Log.i(TAG, "Starting Gmail inbox account recovery");
+            ClassLoader classLoader = activity.getClass().getClassLoader();
+            if (classLoader == null) return;
+
+            Class<?> accountUtils = loadGmailRuntimeClass(classLoader, "iwj");
+            java.lang.reflect.Method getAccountCacheUri = accountUtils.getDeclaredMethod("c");
+            getAccountCacheUri.setAccessible(true);
+            Uri accountCacheUri = (Uri) getAccountCacheUri.invoke(null);
+            if (accountCacheUri == null) return;
+
+            ArrayList<Uri> cachedAccountUris = new ArrayList<>();
+            Uri firstGoogleAccountUri = null;
+            Uri matchedGoogleAccountUri = null;
+            Account[] virtualAccounts = BAccountManager.get().getAccountsAsUser("com.google");
+            int accountCacheRowCount = 0;
+            try (Cursor cursor = activity.getContentResolver().query(accountCacheUri,
+                    new String[]{"accountUri", "accountManagerName", "type"},
+                    null, null, null)) {
+                if (cursor == null) return;
+                int accountUriColumn = cursor.getColumnIndex("accountUri");
+                int accountNameColumn = cursor.getColumnIndex("accountManagerName");
+                int typeColumn = cursor.getColumnIndex("type");
+                if (accountUriColumn < 0 || accountNameColumn < 0 || typeColumn < 0) return;
+
+                while (cursor.moveToNext()) {
+                    accountCacheRowCount++;
+                    String accountUriValue = cursor.getString(accountUriColumn);
+                    if (accountUriValue == null) continue;
+                    Uri accountUri = Uri.parse(accountUriValue);
+                    cachedAccountUris.add(accountUri);
+
+                    if (!"com.google".equals(cursor.getString(typeColumn))) continue;
+                    if (firstGoogleAccountUri == null) firstGoogleAccountUri = accountUri;
+
+                    String accountManagerName = cursor.getString(accountNameColumn);
+                    if (matchedGoogleAccountUri == null && accountManagerName != null
+                            && virtualAccounts != null) {
+                        for (Account virtualAccount : virtualAccounts) {
+                            if (virtualAccount != null
+                                    && accountManagerName.equals(virtualAccount.name)) {
+                                matchedGoogleAccountUri = accountUri;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            Log.i(TAG, "Gmail account cache rows=" + accountCacheRowCount
+                    + " virtual_google_accounts="
+                    + (virtualAccounts == null ? 0 : virtualAccounts.length));
+
+            Class<?> mailAppProviderClass = loadGmailRuntimeClass(classLoader, "kee");
+            Field providerField = mailAppProviderClass.getDeclaredField("c");
+            providerField.setAccessible(true);
+            Object provider = providerField.get(null);
+            if (provider == null) {
+                Log.i(TAG, "Gmail account provider is not initialized yet");
+                return;
+            }
+
+            Object loadedGoogleAccount = null;
+            boolean seededGoogleAccount = false;
+            if (firstGoogleAccountUri == null) {
+                loadedGoogleAccount = buildGmailAccountFromVirtualAccount(
+                        classLoader, virtualAccounts);
+                if (loadedGoogleAccount != null) {
+                    Field accountUriField = findField(loadedGoogleAccount.getClass(), "l");
+                    Uri accountUri = (Uri) accountUriField.get(loadedGoogleAccount);
+                    if (accountUri != null) {
+                        Class<?> accountCacheEntryClass = loadGmailRuntimeClass(classLoader, "mkp");
+                        Object accountCacheEntry = accountCacheEntryClass
+                                .getDeclaredConstructor().newInstance();
+                        findField(accountCacheEntryClass, "a").set(accountCacheEntry,
+                                loadedGoogleAccount);
+                        java.lang.reflect.Method addAccount = mailAppProviderClass
+                                .getDeclaredMethod("r", Uri.class, accountCacheEntryClass);
+                        addAccount.setAccessible(true);
+                        addAccount.invoke(provider, accountUri, accountCacheEntry);
+                        cachedAccountUris.add(accountUri);
+                        firstGoogleAccountUri = accountUri;
+                        matchedGoogleAccountUri = accountUri;
+                        seededGoogleAccount = true;
+                        Log.i(TAG, "Seeded Gmail account cache from a virtual Google account");
+                    }
+                }
+            }
+            Log.i(TAG, "Gmail account row available="
+                    + (firstGoogleAccountUri != null));
+
+            java.lang.reflect.Method getLastViewedAccount = mailAppProviderClass
+                    .getDeclaredMethod("h");
+            getLastViewedAccount.setAccessible(true);
+            Uri lastViewedAccountUri = (Uri) getLastViewedAccount.invoke(provider);
+            if (!seededGoogleAccount && lastViewedAccountUri != null
+                    && cachedAccountUris.contains(lastViewedAccountUri)) {
+                return;
+            }
+
+            Uri selectedAccountUri = matchedGoogleAccountUri != null
+                    ? matchedGoogleAccountUri : firstGoogleAccountUri;
+            if (selectedAccountUri == null) {
+                Log.i(TAG, "No Gmail account provider row was available for inbox selection");
+                return;
+            }
+
+            java.lang.reflect.Method setLastViewedAccount = mailAppProviderClass
+                    .getDeclaredMethod("p", Uri.class);
+            setLastViewedAccount.setAccessible(true);
+            setLastViewedAccount.invoke(provider, selectedAccountUri);
+            java.lang.reflect.Method notifyAccountChange = mailAppProviderClass
+                    .getDeclaredMethod("l");
+            notifyAccountChange.setAccessible(true);
+            notifyAccountChange.invoke(null);
+            Log.i(TAG, "Selected a cached Google account for the Gmail inbox");
+        } catch (Throwable error) {
+            Log.w(TAG, "Could not select the cached Gmail inbox account", error);
+        }
+    }
+
+    public static Object buildGmailAccountFromVirtualAccount(ClassLoader classLoader,
+                                                              Account[] virtualAccounts)
+            throws Exception {
+        if (virtualAccounts == null || virtualAccounts.length == 0) return null;
+
+        Class<?> accountUriFactoryClass = loadGmailRuntimeClass(classLoader, "tjf");
+        java.lang.reflect.Method getSapiAccountUri = accountUriFactoryClass
+                .getDeclaredMethod("a", Account.class);
+        getSapiAccountUri.setAccessible(true);
+
+        Class<?> accountUriBuilderClass = loadGmailRuntimeClass(classLoader, "kxd");
+        java.lang.reflect.Method buildAccountPath = accountUriBuilderClass
+                .getDeclaredMethod("d", Account.class, String[].class);
+        buildAccountPath.setAccessible(true);
+        java.lang.reflect.Method buildRecentLabelsUri = accountUriBuilderClass
+                .getDeclaredMethod("c", Account.class);
+        buildRecentLabelsUri.setAccessible(true);
+
+        Class<?> gmailAccountClass = Class.forName(
+                "com.android.mail.providers.Account", true, classLoader);
+        Constructor<?> accountConstructor = gmailAccountClass.getDeclaredConstructor(
+                org.json.JSONObject.class);
+        accountConstructor.setAccessible(true);
+
+        for (Account virtualAccount : virtualAccounts) {
+            if (virtualAccount == null || !"com.google".equals(virtualAccount.type)) continue;
+            Uri sapiAccountUri = (Uri) getSapiAccountUri.invoke(null, virtualAccount);
+            if (sapiAccountUri == null) continue;
+
+            Uri folderListUri = (Uri) buildAccountPath.invoke(null, virtualAccount,
+                    new String[]{"labels"});
+            Uri recentFolderListUri = (Uri) buildRecentLabelsUri.invoke(null, virtualAccount);
+            org.json.JSONObject values = new org.json.JSONObject();
+            values.put("name", virtualAccount.name);
+            values.put("type", virtualAccount.type);
+            values.put("senderName", BAccountManager.get().getUserData(
+                    virtualAccount, "displayName"));
+            values.put("accountManagerName", virtualAccount.name);
+            values.put("accountId", virtualAccount.name);
+            values.put("providerVersion", 5);
+            values.put("accountUri", sapiAccountUri.toString());
+            values.put("capabilities", 0L);
+            values.put("folderListUri", folderListUri.toString());
+            values.put("fullFolderListUri", folderListUri.toString());
+            values.put("allFolderListUri", folderListUri.toString());
+            values.put("searchUri", ((Uri) buildAccountPath.invoke(null, virtualAccount,
+                    new String[]{"searchConversations"})).toString());
+            values.put("accountFromAddresses", virtualAccount.name);
+            values.put("recentFolderListUri", recentFolderListUri.toString());
+            values.put("defaultRecentFolderListUri", recentFolderListUri.toString());
+            values.put("syncStatus", 0);
+            values.put("mimeType", "");
+            values.put("enableMessageTransforms", 0);
+            values.put("syncAuthority", "com.google.android.gm");
+            values.put("settingsFragmentClass", "");
+            values.put("securityHold", 0);
+            values.put("drawerAddress", virtualAccount.name);
+            return accountConstructor.newInstance(values);
+        }
+        return null;
+    }
+
+    private static Class<?> loadGmailRuntimeClass(ClassLoader classLoader, String className)
+            throws ClassNotFoundException {
+        try {
+            return Class.forName(className, true, classLoader);
+        } catch (ClassNotFoundException ignored) {
+            return Class.forName("defpackage." + className, true, classLoader);
+        }
+    }
+
+    private static Field findField(Class<?> owner, String fieldName) throws NoSuchFieldException {
+        Class<?> current = owner;
+        while (current != null) {
+            try {
+                Field field = current.getDeclaredField(fieldName);
+                field.setAccessible(true);
+                return field;
+            } catch (NoSuchFieldException ignored) {
+                current = current.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException(fieldName);
     }
 
     @Override
@@ -673,6 +1094,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         rehydrateInstagramIntentForApi35(activity);
         logInstagramIntentLoader(activity, "before-onCreate-persistable");
         super.callActivityOnCreate(activity, icicle, persistentState);
+        preserveGmailSetupAccounts(activity);
         if ("com.instagram.android".equals(activity.getPackageName())) {
             PackedLayoutResources.installForActivity(activity);
         }
@@ -693,6 +1115,7 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
         rehydrateInstagramIntentForApi35(activity);
         logInstagramIntentLoader(activity, "before-onCreate");
         super.callActivityOnCreate(activity, icicle);
+        preserveGmailSetupAccounts(activity);
         if ("com.instagram.android".equals(activity.getPackageName())) {
             PackedLayoutResources.installForActivity(activity);
         }
@@ -722,51 +1145,10 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
 
     @Override
     public void callApplicationOnCreate(Application app) {
-        installGoogleStatsFallback(app);
+        GoogleStatsCompat.install(app);
         checkHCallback();
         super.callApplicationOnCreate(app);
         PackedLayoutResources.installForApplication(app);
-    }
-
-    private static void installGoogleStatsFallback(Application app) {
-        if (app == null || !"com.google.android.gms".equals(BActivityThread.getAppPackageName())) {
-            return;
-        }
-        try {
-            Object statsManager = app.getSystemService("stats");
-            if (statsManager == null) {
-                Log.w("GoogleStatsCompat", "StatsManager unavailable to virtual Google services");
-                return;
-            }
-            black.android.app.StatsManagerContext statsBridge =
-                    black.android.app.BRStatsManager.get(statsManager);
-            if (statsBridge.mStatsManagerService() != null) return;
-
-            Class<?> serviceInterface = Class.forName("android.os.IStatsManagerService");
-            Object noOpService = Proxy.newProxyInstance(
-                    serviceInterface.getClassLoader(),
-                    new Class<?>[]{serviceInterface},
-                    (proxy, method, args) -> {
-                        Class<?> returnType = method.getReturnType();
-                        if (returnType == void.class) return null;
-                        if (returnType == boolean.class) return false;
-                        if (returnType == byte.class) return (byte) 0;
-                        if (returnType == short.class) return (short) 0;
-                        if (returnType == int.class) return 0;
-                        if (returnType == long.class) return 0L;
-                        if (returnType == float.class) return 0f;
-                        if (returnType == double.class) return 0d;
-                        if (returnType == char.class) return '\0';
-                        if (returnType.isArray()) {
-                            return Array.newInstance(returnType.getComponentType(), 0);
-                        }
-                        return null;
-                    });
-            statsBridge._set_mStatsManagerService(noOpService);
-            Log.i("GoogleStatsCompat", "Installed virtual stats fallback for Google services");
-        } catch (Throwable error) {
-            Log.w("GoogleStatsCompat", "Could not install virtual stats fallback", error);
-        }
     }
 
     @Override
@@ -788,6 +1170,12 @@ public final class AppInstrumentation extends BaseInstrumentationDelegate implem
             intent.setExtrasClassLoader(activity.getClassLoader());
         }
         super.callActivityOnNewIntent(activity, intent);
+    }
+
+    @Override
+    public void callActivityOnResume(Activity activity) {
+        ensureGmailInboxAccount(activity);
+        super.callActivityOnResume(activity);
     }
 
     public Activity newActivity(ClassLoader cl, String className, Intent intent) throws InstantiationException, IllegalAccessException, ClassNotFoundException {

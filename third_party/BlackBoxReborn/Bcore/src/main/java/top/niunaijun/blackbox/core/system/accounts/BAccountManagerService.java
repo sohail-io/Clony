@@ -92,6 +92,7 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     private final Map<Integer, BUserAccounts> mUserAccountsMap = new HashMap<>();
     private final AuthenticatorCache mAuthenticatorCache = new AuthenticatorCache();
     private final Map<Integer, Map<String, Map<String, Integer>>> mReceiversForType = new HashMap<>();
+    private final Map<Integer, Map<String, Integer>> mListenerProcessIds = new HashMap<>();
 
     private final LinkedList<TokenCache> mTokenCaches = new LinkedList<>();
     private final LinkedHashMap<String, Session> mSessions = new LinkedHashMap<String, Session>();
@@ -997,13 +998,23 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
     @Override
     public void registerAccountListener(String[] accountTypes, String opPackageName, int userId) throws RemoteException {
         Objects.requireNonNull(opPackageName, "opPackageName cannot be null");
+        boolean newlyRegistered = false;
+        String[] types = accountTypes == null ? new String[]{null} : accountTypes;
         synchronized (mReceiversForType) {
+            Map<String, Integer> processIds = mListenerProcessIds.get(userId);
+            if (processIds == null) {
+                processIds = new HashMap<>();
+                mListenerProcessIds.put(userId, processIds);
+            }
+            int callingPid = Binder.getCallingPid();
+            Integer previousPid = processIds.put(opPackageName, callingPid);
+            newlyRegistered = previousPid == null || previousPid != callingPid;
+
             Map<String, Map<String, Integer>> receivers = mReceiversForType.get(userId);
             if (receivers == null) {
                 receivers = new HashMap<>();
                 mReceiversForType.put(userId, receivers);
             }
-            String[] types = accountTypes == null ? new String[]{null} : accountTypes;
             for (String type : types) {
                 Map<String, Integer> packages = receivers.get(type);
                 if (packages == null) {
@@ -1011,9 +1022,48 @@ public class BAccountManagerService extends IBAccountManagerService.Stub impleme
                     receivers.put(type, packages);
                 }
                 Integer count = packages.get(opPackageName);
+                newlyRegistered |= count == null;
                 packages.put(opPackageName, count == null ? 1 : count + 1);
             }
         }
+
+        if (shouldNotifyNewAccountListener(newlyRegistered,
+                hasVisibleAccountForListener(userId, opPackageName, types))) {
+            Slog.i(TAG, "account_listener_initial_notification userId=" + userId
+                    + " package=" + opPackageName);
+            notifyPackage(opPackageName, userId);
+        }
+    }
+
+    public static boolean shouldNotifyNewAccountListener(boolean newlyRegistered,
+                                                          boolean hasVisibleAccounts) {
+        return newlyRegistered && hasVisibleAccounts;
+    }
+
+    private boolean hasVisibleAccountForListener(int userId, String packageName,
+                                                  String[] accountTypes) {
+        BUserAccounts userAccounts = getUserAccounts(userId);
+        synchronized (userAccounts.lock) {
+            for (BAccount account : userAccounts.accounts) {
+                if ("com.google.android.gm".equals(packageName)
+                        && "com.google".equals(account.account.type)) {
+                    return true;
+                }
+                boolean typeMatches = false;
+                for (String accountType : accountTypes) {
+                    if (accountType == null || accountType.equals(account.account.type)) {
+                        typeMatches = true;
+                        break;
+                    }
+                }
+                boolean accountVisible = isVisibleAccountVisibility(resolveAccountVisibility(
+                        account.account, packageName, userAccounts));
+                if (typeMatches && accountVisible) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     @Override

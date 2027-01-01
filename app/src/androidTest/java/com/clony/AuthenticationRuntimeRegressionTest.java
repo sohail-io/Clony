@@ -30,6 +30,8 @@ import top.niunaijun.blackbox.fake.delegate.AppInstrumentation;
 import top.niunaijun.blackbox.fake.frameworks.BAccountManager;
 import top.niunaijun.blackbox.fake.service.IClipboardManagerProxy;
 import top.niunaijun.blackbox.fake.service.IActivityManagerProxy;
+import top.niunaijun.blackbox.fake.service.IAccountManagerProxy;
+import top.niunaijun.blackbox.fake.service.context.ContentServiceStub;
 import top.niunaijun.blackbox.proxy.record.ProxyServiceRecord;
 import static org.junit.Assert.*;
 
@@ -61,6 +63,51 @@ public class AuthenticationRuntimeRegressionTest {
                 .resolveContentProvider("com.google.android.setupwizard.partner", 0);
         assertTrue("Clony must not claim Google's SetupWizard authority",
                 provider == null || !context.getPackageName().equals(provider.packageName));
+    }
+
+    @Test public void missingSetupWizardPartnerProviderUsesOnlyOptionalConfigFallback() {
+        assertTrue(IActivityManagerProxy.GetContentProvider
+                .shouldUseSetupWizardPartnerProviderFallback(
+                        "com.google.android.setupwizard.partner", false, false));
+        assertFalse(IActivityManagerProxy.GetContentProvider
+                .shouldUseSetupWizardPartnerProviderFallback(
+                        "com.google.android.setupwizard.partner", true, false));
+        assertFalse(IActivityManagerProxy.GetContentProvider
+                .shouldUseSetupWizardPartnerProviderFallback(
+                        "com.google.android.setupwizard.partner", false, true));
+        assertFalse(IActivityManagerProxy.GetContentProvider
+                .shouldUseSetupWizardPartnerProviderFallback("settings", false, false));
+    }
+
+    @Test public void setupWizardPartnerFallbackUsesHostCallerPackage() {
+        Object[] original = {new Object(), "com.google.android.gms",
+                "com.google.android.setupwizard.partner", 0, true};
+        Object[] fallback = IActivityManagerProxy.GetContentProvider
+                .setupWizardFallbackArguments(original, 2, "com.tikviral");
+        assertEquals("com.tikviral", fallback[1]);
+        assertEquals("settings", fallback[2]);
+        assertEquals("com.google.android.gms", original[1]);
+        assertEquals("com.google.android.setupwizard.partner", original[2]);
+    }
+
+    @Test public void setupWizardPartnerFallbackReturnsLocalEmptyConfig() throws Exception {
+        android.os.IInterface provider = IActivityManagerProxy.GetContentProvider
+                .createEmptySetupWizardPartnerProvider();
+        assertNotNull(provider.asBinder());
+
+        Class<?> providerInterface = Class.forName("android.content.IContentProvider");
+        java.lang.reflect.Method callMethod = null;
+        for (java.lang.reflect.Method method : providerInterface.getMethods()) {
+            if ("call".equals(method.getName())) {
+                callMethod = method;
+                break;
+            }
+        }
+        assertNotNull("Content provider call method must be available", callMethod);
+        Object response = callMethod.invoke(provider,
+                new Object[callMethod.getParameterTypes().length]);
+        assertTrue(response instanceof android.os.Bundle);
+        assertTrue(((android.os.Bundle) response).isEmpty());
     }
 
     @Test public void clipboardRewritesCallerWithoutChangingAttributionOrPayload() {
@@ -214,8 +261,7 @@ public class AuthenticationRuntimeRegressionTest {
             org.junit.Assume.assumeNoException("Facebook component is unavailable on this device", missing);
         }
 
-        int userId = 1;
-        for (BUserInfo user : runtime.getUsers()) userId = Math.max(userId, user.id + 1);
+        int userId = nextDisposableUserId(runtime);
         assertNotNull(runtime.createUser(userId));
         try {
             top.niunaijun.blackbox.entity.pm.InstallResult installed =
@@ -295,6 +341,27 @@ public class AuthenticationRuntimeRegressionTest {
         assertEquals("com.tikviral",
                 top.niunaijun.blackbox.core.system.am.ActivityStack
                         .fallbackCallingPackage(accountIntro, "com.tikviral"));
+    }
+
+    @Test public void googleAccountResultLaunchKeepsItsCallerTask() {
+        android.content.pm.ActivityInfo accountIntro = new android.content.pm.ActivityInfo();
+        accountIntro.packageName = "com.google.android.gms";
+        accountIntro.name = "com.google.android.gms.auth.uiflows.addaccount.AccountIntroActivity";
+        assertTrue(top.niunaijun.blackbox.core.system.am.ActivityStack
+                .shouldLaunchGoogleAccountActivityForResultInCallerTask(accountIntro, true, 1));
+        assertFalse(top.niunaijun.blackbox.core.system.am.ActivityStack
+                .shouldLaunchGoogleAccountActivityForResultInCallerTask(accountIntro, true, -1));
+        assertFalse(top.niunaijun.blackbox.core.system.am.ActivityStack
+                .shouldLaunchGoogleAccountActivityForResultInCallerTask(accountIntro, false, 1));
+
+        accountIntro.packageName = "com.example.other";
+        assertFalse(top.niunaijun.blackbox.core.system.am.ActivityStack
+                .shouldLaunchGoogleAccountActivityForResultInCallerTask(accountIntro, true, 1));
+
+        accountIntro.packageName = "com.google.android.gm";
+        accountIntro.name = "com.google.android.gm.setup.AccountSetupFinalGmail";
+        assertTrue(top.niunaijun.blackbox.core.system.am.ActivityStack
+                .shouldLaunchGoogleAccountActivityForResultInCallerTask(accountIntro, true, 1));
     }
 
     @Test public void packageUidLookupUsesTheVirtualApplicationInfoUid() {
@@ -540,8 +607,7 @@ public class AuthenticationRuntimeRegressionTest {
 
     @Test public void freshVirtualUserResolvesGoogleSignInAndAuthenticators() throws Exception {
         BlackBoxCore runtime = BlackBoxCore.get();
-        int userId = 1;
-        for (BUserInfo user : runtime.getUsers()) userId = Math.max(userId, user.id + 1);
+        int userId = nextDisposableUserId(runtime);
         assertNotNull(runtime.createUser(userId));
         try {
             top.niunaijun.blackbox.entity.pm.InstallResult install = runtime.installGoogleSignInServices(userId);
@@ -550,14 +616,17 @@ public class AuthenticationRuntimeRegressionTest {
             ResolveInfo resolved = BlackBoxCore.getBPackageManager().resolveService(new Intent(
                     "com.google.android.gms.auth.api.signin.service.START").setPackage("com.google.android.gms"), 0, null, userId);
             assertNotNull("Google sign-in must resolve inside the virtual user", resolved);
-            assertTrue(resolved.serviceInfo.applicationInfo.dataDir.contains("/" + userId + "/com.google.android.gms"));
+            assertTrue("Google services share the reserved runtime data directory",
+                    resolved.serviceInfo.applicationInfo.dataDir.contains("/"
+                            + GmsCore.GOOGLE_RUNTIME_USER_ID + "/com.google.android.gms"));
             assertNull("Resolution must not leak to another user", BlackBoxCore.getBPackageManager()
                     .resolveService(new Intent("com.google.android.gms.auth.api.signin.service.START")
                     .setPackage("com.google.android.gms"), 0, null, userId + 10000));
             ResolveInfo signInUi = BlackBoxCore.getBPackageManager().resolveActivity(new Intent(
                     "com.google.android.gms.auth.GOOGLE_SIGN_IN").setPackage("com.google.android.gms"), 0, null, userId);
             assertNotNull("Google sign-in UI must resolve inside the virtual user", signInUi);
-            assertTrue(signInUi.activityInfo.applicationInfo.dataDir.contains("/" + userId + "/com.google.android.gms"));
+            assertTrue(signInUi.activityInfo.applicationInfo.dataDir.contains("/"
+                    + GmsCore.GOOGLE_RUNTIME_USER_ID + "/com.google.android.gms"));
             AuthenticatorDescription[] types = BAccountManager.get().getService().getAuthenticatorTypes(userId);
             boolean google = false;
             for (AuthenticatorDescription type : types) google |= "com.google".equals(type.type);
@@ -567,43 +636,79 @@ public class AuthenticationRuntimeRegressionTest {
         }
     }
 
-    @Test public void googleCheckinUsesPersistentRuntimeAcrossCloneUsers() {
-        int callerUserId = 2;
-        int runtimeUserId = top.niunaijun.blackbox.core.GmsCore.GOOGLE_RUNTIME_USER_ID;
+    @Test public void googleCheckinStaysInRequestingCloneUser() {
+        BlackBoxCore runtime = BlackBoxCore.get();
+        int callerUserId = nextDisposableUserId(runtime);
+        assertNotNull(runtime.createUser(callerUserId));
         Intent checkinIntent = new Intent(
                 "com.google.android.gms.checkin.CHECKIN_START_ACTION")
                 .setClassName(top.niunaijun.blackbox.core.GmsCore.GMS_PKG,
                         top.niunaijun.blackbox.core.GmsCore.GMS_PKG
                                 + ".chimera.GmsIntentOperationService");
-        assertEquals("Google check-in is shared device state", runtimeUserId,
-                IActivityManagerProxy.StartService.resolveServiceUserId(checkinIntent,
-                        top.niunaijun.blackbox.core.GmsCore.GMS_PKG, callerUserId));
-        assertEquals("Non-check-in services remain in the owning clone", callerUserId,
-                IActivityManagerProxy.StartService.resolveServiceUserId(
-                        new Intent("com.google.android.gms.other.ACTION"),
-                        top.niunaijun.blackbox.core.GmsCore.GMS_PKG, callerUserId));
-        assertEquals("Only GMS may use the shared check-in runtime", callerUserId,
-                IActivityManagerProxy.StartService.resolveServiceUserId(checkinIntent,
-                        "com.example.other", callerUserId));
+        try {
+            assertEquals("Google check-in must stay with its requesting clone", callerUserId,
+                    IActivityManagerProxy.StartService.resolveServiceUserId(checkinIntent,
+                            top.niunaijun.blackbox.core.GmsCore.GMS_PKG, callerUserId));
+            assertEquals("Non-check-in services remain in the owning clone", callerUserId,
+                    IActivityManagerProxy.StartService.resolveServiceUserId(
+                            new Intent("com.google.android.gms.other.ACTION"),
+                            top.niunaijun.blackbox.core.GmsCore.GMS_PKG, callerUserId));
+            assertEquals("Only GMS may request the check-in service", callerUserId,
+                    IActivityManagerProxy.StartService.resolveServiceUserId(checkinIntent,
+                            "com.example.other", callerUserId));
 
-        top.niunaijun.blackbox.entity.pm.InstallResult install = BlackBoxCore.get()
-                .installGoogleSignInServices(runtimeUserId);
-        assertTrue("Google runtime must be installed before checking preflight dispatch",
-                install.success);
-        ResolveInfo checkinService = BlackBoxCore.getBPackageManager()
-                .resolveService(checkinIntent, 0, null, runtimeUserId);
-        assertNotNull("Google account preflight needs the virtual check-in service", checkinService);
-        ComponentName startedCheckin = BlackBoxCore.getBActivityManager()
-                .startService(checkinIntent, null, false, runtimeUserId);
-        assertEquals("Virtual startService must return the component GMS started",
-                new ComponentName(checkinService.serviceInfo.packageName,
-                        checkinService.serviceInfo.name), startedCheckin);
+            top.niunaijun.blackbox.entity.pm.InstallResult install =
+                    runtime.installGoogleSignInServices(callerUserId);
+            assertTrue("Google services must be installed in the requesting clone: "
+                    + install.msg, install.success);
+            ResolveInfo checkinService = BlackBoxCore.getBPackageManager()
+                    .resolveService(checkinIntent, 0, null, callerUserId);
+            assertNotNull("Google account preflight needs its virtual check-in service",
+                    checkinService);
+            ComponentName startedCheckin = BlackBoxCore.getBActivityManager()
+                    .startService(checkinIntent, null, false, callerUserId);
+            assertEquals("Virtual startService must return the component GMS started",
+                    new ComponentName(checkinService.serviceInfo.packageName,
+                            checkinService.serviceInfo.name), startedCheckin);
+        } finally {
+            runtime.deleteUser(callerUserId);
+        }
+    }
+
+    @Test public void googleRuntimeUsesReservedIdOutsideCloneAllocation() {
+        int runtimeUserId = GmsCore.GOOGLE_RUNTIME_USER_ID;
+        assertNotEquals("Google runtime ID must not be the first clone ID", 1, runtimeUserId);
+        assertEquals("A fresh clone should use the first free clone ID", 1,
+                GmsCore.nextCloneUserId(Collections.singleton(runtimeUserId)));
+        assertEquals("An existing first clone should advance allocation to user 2", 2,
+                GmsCore.nextCloneUserId(java.util.Arrays.asList(1, runtimeUserId)));
+    }
+
+    @Test public void googleIntentSenderIsDelegatedWithoutOpeningOtherAppsSenders() {
+        assertTrue(IActivityManagerProxy.SendIntentSender
+                .shouldDispatchGoogleIntentSenderToHost(
+                        top.niunaijun.blackbox.core.GmsCore.GMS_PKG));
+        assertFalse(IActivityManagerProxy.SendIntentSender
+                .shouldDispatchGoogleIntentSenderToHost("com.google.android.gm"));
+        assertFalse(IActivityManagerProxy.SendIntentSender
+                .shouldDispatchGoogleIntentSenderToHost("com.example.other"));
+        assertFalse(IActivityManagerProxy.SendIntentSender
+                .shouldDispatchGoogleIntentSenderToHost(null));
     }
 
     @Test public void accountSessionRetainsTheVirtualUserForAuthenticatorBinding() {
         int userId = 9876;
         BUserAccounts accounts = BAccountManagerService.get().getUserAccounts(userId);
         assertEquals("Authenticator session must bind in its owning virtual user", userId, accounts.userId);
+    }
+
+    private static int nextDisposableUserId(BlackBoxCore runtime) {
+        int sharedGoogleUserId = top.niunaijun.blackbox.core.GmsCore.GOOGLE_RUNTIME_USER_ID;
+        assertNotNull("Shared Google runtime user must survive isolated regression tests",
+                runtime.createUser(sharedGoogleUserId));
+        int userId = sharedGoogleUserId + 1;
+        for (BUserInfo user : runtime.getUsers()) userId = Math.max(userId, user.id + 1);
+        return userId;
     }
 
     @Test public void accountManagerPermissionIsScopedToVirtualGoogleServices() {
@@ -616,6 +721,74 @@ public class AuthenticationRuntimeRegressionTest {
                 android.Manifest.permission.ACCOUNT_MANAGER, "com.google.android.gms", hostUid + 1, hostUid));
         assertFalse(IActivityManagerProxy.shouldGrantVirtualAccountManagerPermission(
                 android.Manifest.permission.GET_ACCOUNTS, "com.google.android.gms", hostUid, hostUid));
+    }
+
+    @Test public void gmailAcceptsStoredVirtualGoogleAccountsForFeatureChecks() {
+        assertTrue(IAccountManagerProxy.hasFeatures
+                .shouldTreatStoredGoogleAccountAsGmailFeatureMatch(
+                        "com.google.android.gm", "com.google", true));
+        assertFalse(IAccountManagerProxy.hasFeatures
+                .shouldTreatStoredGoogleAccountAsGmailFeatureMatch(
+                        "com.google.android.gm", "com.google", false));
+        assertFalse(IAccountManagerProxy.hasFeatures
+                .shouldTreatStoredGoogleAccountAsGmailFeatureMatch(
+                        "com.google.android.gms", "com.google", true));
+        assertFalse(IAccountManagerProxy.hasFeatures
+                .shouldTreatStoredGoogleAccountAsGmailFeatureMatch(
+                        "com.google.android.gm", "com.example", true));
+    }
+
+    @Test public void gmailAccountCacheCanEnumerateStoredGoogleAccounts() {
+        assertTrue(IAccountManagerProxy.shouldExposeStoredGoogleAccountsToGmail(
+                "com.google.android.gm", "com.google"));
+        assertFalse(IAccountManagerProxy.shouldExposeStoredGoogleAccountsToGmail(
+                "com.google.android.gms", "com.google"));
+        assertFalse(IAccountManagerProxy.shouldExposeStoredGoogleAccountsToGmail(
+                "com.google.android.gm", "com.example"));
+    }
+
+    @Test public void newAccountListenerRefreshesExistingVisibleAccounts() {
+        assertTrue(BAccountManagerService.shouldNotifyNewAccountListener(true, true));
+        assertFalse(BAccountManagerService.shouldNotifyNewAccountListener(false, true));
+        assertFalse(BAccountManagerService.shouldNotifyNewAccountListener(true, false));
+    }
+
+    @Test public void gmailReloadsAnEmptyWelcomeSnapshotWhenAccountWasSaved() {
+        assertTrue(AppInstrumentation.shouldReloadEmptyGmailWelcomeState(
+                false, true, 0, true));
+        assertFalse(AppInstrumentation.shouldReloadEmptyGmailWelcomeState(
+                true, true, 0, true));
+        assertFalse(AppInstrumentation.shouldReloadEmptyGmailWelcomeState(
+                false, false, 0, true));
+        assertFalse(AppInstrumentation.shouldReloadEmptyGmailWelcomeState(
+                false, true, 1, true));
+        assertFalse(AppInstrumentation.shouldReloadEmptyGmailWelcomeState(
+                false, true, 0, false));
+    }
+
+    @Test public void gmailRestoresSavedWelcomeAccountsAfterEmptyProviderRefresh() {
+        assertTrue(AppInstrumentation.shouldRestoreGmailSetupAccounts(0, 1));
+        assertTrue(AppInstrumentation.shouldRestoreGmailSetupAccounts(0, 2));
+        assertFalse(AppInstrumentation.shouldRestoreGmailSetupAccounts(1, 1));
+        assertFalse(AppInstrumentation.shouldRestoreGmailSetupAccounts(0, 0));
+    }
+
+    @Test public void gmailSyncWritesStayInsideTheVirtualAccount() {
+        android.accounts.Account googleAccount =
+                new android.accounts.Account("redacted-test", "com.google");
+        android.accounts.Account otherAccount =
+                new android.accounts.Account("redacted-test", "example.type");
+
+        assertTrue(ContentServiceStub.shouldIgnoreHostSyncSettingsWrite(
+                "com.google.android.gm", googleAccount));
+        assertTrue(ContentServiceStub.shouldIgnoreHostSyncSettingsWrite(
+                "com.google.android.gms", otherAccount));
+        assertFalse(ContentServiceStub.shouldIgnoreHostSyncSettingsWrite(
+                "com.google.android.gm", otherAccount));
+        assertFalse(ContentServiceStub.shouldIgnoreHostSyncSettingsWrite(
+                "com.example.other", googleAccount));
+        assertFalse(ContentServiceStub.shouldIgnoreHostSyncSettingsWrite(
+                "com.google.android.gm", null));
     }
 
     @Test public void permissionManagerAttributionSourceUsesHostIdentityForGoogleServices() {

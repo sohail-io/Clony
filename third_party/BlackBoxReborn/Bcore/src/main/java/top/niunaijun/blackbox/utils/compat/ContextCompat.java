@@ -52,6 +52,9 @@ public class ContextCompat {
                 Slog.w(TAG, "Base context is null after unwrapping, skipping ContextCompat.fix");
                 return;
             }
+
+            boolean googlePlayServicesContext = "com.google.android.gms".equals(
+                    BActivityThread.getAppPackageName());
             
             BRContextImpl.get(context)._set_mPackageManager(null);
             try {
@@ -77,6 +80,10 @@ public class ContextCompat {
                 } catch (Exception e) {
                     Slog.w(TAG, "Failed to fix attribution source state: " + e.getMessage());
                 }
+            }
+
+            if (googlePlayServicesContext) {
+                GoogleStatsCompat.install(context);
             }
         } catch (Exception e) {
             Slog.e(TAG, "Error in ContextCompat.fix: " + e.getMessage());

@@ -2,6 +2,7 @@ package top.niunaijun.blackbox.fake.service.context;
 
 import java.lang.reflect.Method;
 
+import android.accounts.Account;
 import android.util.Log;
 
 import black.android.content.BRIContentServiceStub;
@@ -14,6 +15,13 @@ import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 
 public class ContentServiceStub extends BinderInvocationStub {
     private static final String TAG = "ContentServiceStub";
+
+    public static boolean shouldIgnoreHostSyncSettingsWrite(String callerPackage,
+                                                             Account account) {
+        return "com.google.android.gms".equals(callerPackage)
+                || ("com.google.android.gm".equals(callerPackage)
+                && account != null && "com.google".equals(account.type));
+    }
 
     public ContentServiceStub() {
         super(BRServiceManager.get().getService("content"));
@@ -144,8 +152,22 @@ public class ContentServiceStub extends BinderInvocationStub {
     public static class SetIsSyncable extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if ("com.google.android.gms".equals(BActivityThread.getAppPackageName())) {
-                Log.i(TAG, "Ignoring virtual GMS request to change host syncability");
+            if (shouldIgnoreHostSyncSettingsWrite(BActivityThread.getAppPackageName(),
+                    (Account) args[0])) {
+                Log.i(TAG, "Ignoring virtual request to change host syncability");
+                return null;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("setIsSyncableAsUser")
+    public static class SetIsSyncableAsUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (shouldIgnoreHostSyncSettingsWrite(BActivityThread.getAppPackageName(),
+                    (Account) args[0])) {
+                Log.i(TAG, "Ignoring virtual request to change host syncability");
                 return null;
             }
             return method.invoke(who, args);
@@ -156,8 +178,22 @@ public class ContentServiceStub extends BinderInvocationStub {
     public static class SetSyncAutomatically extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if ("com.google.android.gms".equals(BActivityThread.getAppPackageName())) {
-                Log.i(TAG, "Ignoring virtual GMS request to change host automatic sync settings");
+            if (shouldIgnoreHostSyncSettingsWrite(BActivityThread.getAppPackageName(),
+                    (Account) args[0])) {
+                Log.i(TAG, "Ignoring virtual request to change host automatic sync settings");
+                return null;
+            }
+            return method.invoke(who, args);
+        }
+    }
+
+    @ProxyMethod("setSyncAutomaticallyAsUser")
+    public static class SetSyncAutomaticallyAsUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            if (shouldIgnoreHostSyncSettingsWrite(BActivityThread.getAppPackageName(),
+                    (Account) args[0])) {
+                Log.i(TAG, "Ignoring virtual request to change host automatic sync settings");
                 return null;
             }
             return method.invoke(who, args);
@@ -168,8 +204,10 @@ public class ContentServiceStub extends BinderInvocationStub {
     public static class AddPeriodicSync extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            if ("com.google.android.gms".equals(BActivityThread.getAppPackageName())) {
-                Log.i(TAG, "Ignoring virtual GMS request to add host periodic sync settings");
+            String callerPackage = BActivityThread.getAppPackageName();
+            if ("com.google.android.gms".equals(callerPackage)
+                    || shouldIgnoreHostSyncSettingsWrite(callerPackage, (Account) args[0])) {
+                Log.i(TAG, "Ignoring virtual request to add host periodic sync settings");
                 return null;
             }
             return method.invoke(who, args);

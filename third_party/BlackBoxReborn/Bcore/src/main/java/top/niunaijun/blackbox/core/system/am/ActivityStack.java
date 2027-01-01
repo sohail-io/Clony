@@ -241,6 +241,16 @@ public class ActivityStack {
         }
 
         if (taskRecord == null || taskRecord.needNewTask()) {
+            if (shouldLaunchGoogleAccountActivityForResultInCallerTask(
+                    activityInfo, resultTo != null, requestCode)) {
+                Log.i(TAG, "google_account_activity_preserve_result target="
+                        + ComponentUtils.toComponentName(activityInfo)
+                        + " caller=" + sourceRecord.component
+                        + " requestCode=" + requestCode);
+                return startActivityInSourceTask(intent, resolvedType, resultTo, resultWho,
+                        requestCode, flags, options, userId, sourceRecord, activityInfo,
+                        launchModeFlags);
+            }
             if (resultTo != null && isGoogleAccountFlow(activityInfo)) {
                 Log.i(TAG, "google_account_activity_new_task target="
                         + ComponentUtils.toComponentName(activityInfo)
@@ -515,6 +525,11 @@ public class ActivityStack {
                 && activityInfo.name.contains(".auth.uiflows.addaccount."))
                 || ("com.google.android.gm".equals(activityInfo.packageName)
                 && activityInfo.name.contains(".setup.AccountSetupFinalGmail"));
+    }
+
+    public static boolean shouldLaunchGoogleAccountActivityForResultInCallerTask(
+            ActivityInfo activityInfo, boolean resultToPresent, int requestCode) {
+        return isGoogleAccountFlow(activityInfo) && resultToPresent && requestCode >= 0;
     }
 
     private void removeStaleTask(TaskRecord staleTask) {

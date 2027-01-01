@@ -376,14 +376,30 @@ public class BActivityThread extends IBActivityThread.Stub {
         return mBoundApplication != null;
     }
 
-    public Service createService(ServiceInfo serviceInfo, IBinder token) {
+    public Service createService(ServiceInfo serviceInfo, IBinder token, Intent serviceIntent) {
         if (!BActivityThread.currentActivityThread().isInit()) {
             BActivityThread.currentActivityThread().bindApplication(serviceInfo.packageName, serviceInfo.processName);
         }
-        ClassLoader classLoader = BRLoadedApk.get(mBoundApplication.info).getClassLoader();
+        Object loadedApk = mBoundApplication.info;
+        ClassLoader classLoader = BRLoadedApk.get(loadedApk).getClassLoader();
         Service service;
         try {
-            service = (Service) classLoader.loadClass(serviceInfo.name).newInstance();
+            AppComponentFactory componentFactory = ensureDeclaredAppComponentFactory(
+                    loadedApk, serviceInfo.applicationInfo);
+            if (componentFactory != null
+                    && componentFactory.getClass() != AppComponentFactory.class) {
+                service = componentFactory.instantiateService(
+                        classLoader, serviceInfo.name, serviceIntent);
+                if (service == null) {
+                    throw new IllegalStateException("AppComponentFactory returned no service for "
+                            + serviceInfo.name);
+                }
+                Slog.i(TAG, "Created virtual service through AppComponentFactory package="
+                        + serviceInfo.packageName + " service=" + serviceInfo.name
+                        + " factory=" + componentFactory.getClass().getName());
+            } else {
+                service = (Service) classLoader.loadClass(serviceInfo.name).newInstance();
+            }
         } catch (ClassNotFoundException e) {
             
             if (serviceInfo.name.contains("google.android.gms") || 
@@ -551,6 +567,15 @@ public class BActivityThread extends IBActivityThread.Stub {
         BRLoadedApk.get(loadedApk)._set_mApplicationInfo(applicationInfo);
         ensureGsfProviderClassLoader(packageName, loadedApk, applicationInfo);
         ensureSplitApkAssets(packageContext, applicationInfo);
+        if (top.niunaijun.blackbox.core.GmsCore.GMS_PKG.equals(packageName)) {
+            try {
+                ensureDeclaredAppComponentFactory(loadedApk, applicationInfo);
+            } catch (Exception error) {
+                Slog.e(TAG, "Could not initialize Google Play services AppComponentFactory", error);
+                throw new IllegalStateException(
+                        "Google Play services AppComponentFactory could not be initialized", error);
+            }
+        }
         PackedLayoutResources.install(packageContext, loadedApk, applicationInfo.sourceDir);
 
         int targetSdkVersion = applicationInfo.targetSdkVersion;
@@ -641,6 +666,11 @@ public class BActivityThread extends IBActivityThread.Stub {
         activityThreadAppBindData._set_providers(bindData.providers);
 
         mBoundApplication = bindData;
+        if (top.niunaijun.blackbox.core.GmsCore.GMS_PKG.equals(packageName)) {
+            // Do this before the Google Application or service code can create a
+            // StatsManager from a separate ContextImpl with an empty statsd binder.
+            top.niunaijun.blackbox.utils.compat.GoogleStatsCompat.installGlobalFallback();
+        }
 
         
         if (BRNetworkSecurityConfigProvider.getRealClass() != null) {
@@ -741,21 +771,40 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
     }
 
+    private AppComponentFactory ensureDeclaredAppComponentFactory(
+            Object loadedApk, ApplicationInfo appInfo) throws Exception {
+        AppComponentFactory factory = BRLoadedApk.get(loadedApk).mAppComponentFactory();
+        String factoryClassName = appInfo == null ? null : appInfo.appComponentFactory;
+        if (factoryClassName == null || factoryClassName.isEmpty()) {
+            return factory;
+        }
+        if (factory != null && factoryClassName.equals(factory.getClass().getName())) {
+            return factory;
+        }
+
+        ClassLoader classLoader = BRLoadedApk.get(loadedApk).getClassLoader();
+        if (classLoader == null) {
+            throw new IllegalStateException("Declared AppComponentFactory class loader is unavailable for "
+                    + (appInfo == null ? "unknown package" : appInfo.packageName));
+        }
+        Object instance = classLoader.loadClass(factoryClassName).getDeclaredConstructor().newInstance();
+        if (!(instance instanceof AppComponentFactory)) {
+            throw new IllegalStateException("Declared AppComponentFactory has the wrong type: "
+                    + factoryClassName);
+        }
+        factory = (AppComponentFactory) instance;
+        BRLoadedApk.get(loadedApk)._set_mAppComponentFactory(factory);
+        Slog.i(TAG, "Loaded declared AppComponentFactory package="
+                + (appInfo == null ? "unknown" : appInfo.packageName)
+                + " factory=" + factory.getClass().getName());
+        return factory;
+    }
+
     private Application createApplicationThroughComponentFactory(
             Object loadedApk, ApplicationInfo appInfo, Context packageContext) throws Exception {
-        AppComponentFactory factory = BRLoadedApk.get(loadedApk).mAppComponentFactory();
+        AppComponentFactory factory = ensureDeclaredAppComponentFactory(loadedApk, appInfo);
         if (factory == null) {
-            String factoryClassName = appInfo.appComponentFactory;
-            if (factoryClassName == null || factoryClassName.isEmpty()) {
-                throw new IllegalStateException("Facebook AppComponentFactory name is unavailable");
-            }
-            ClassLoader factoryLoader = BRLoadedApk.get(loadedApk).getClassLoader();
-            if (factoryLoader == null) {
-                throw new IllegalStateException("Facebook AppComponentFactory class loader is unavailable");
-            }
-            factory = (AppComponentFactory) factoryLoader.loadClass(factoryClassName)
-                    .getDeclaredConstructor().newInstance();
-            BRLoadedApk.get(loadedApk)._set_mAppComponentFactory(factory);
+            throw new IllegalStateException("Facebook AppComponentFactory name is unavailable");
         }
         ClassLoader classLoader = BRLoadedApk.get(loadedApk).getClassLoader();
         if (classLoader == null) {

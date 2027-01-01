@@ -8,7 +8,6 @@ import android.os.Bundle;
 import android.os.RemoteException;
 
 import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.Map;
 
 import black.android.accounts.BRIAccountManagerStub;
@@ -54,6 +53,12 @@ public class IAccountManagerProxy extends BinderInvocationStub {
         return super.invoke(proxy, method, args);
     }
 
+    public static boolean shouldExposeStoredGoogleAccountsToGmail(String callerPackage,
+                                                                   String accountType) {
+        return "com.google.android.gm".equals(callerPackage)
+                && "com.google".equals(accountType);
+    }
+
     @ProxyMethod("getPassword")
     public static class getPassword extends MethodHook {
 
@@ -95,8 +100,21 @@ public class IAccountManagerProxy extends BinderInvocationStub {
 
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
-            Account[] accounts = BAccountManager.get().getAccountsByTypeForPackage(
-                    (String) args[0], (String) args[1]);
+            String accountType = (String) args[0];
+            String packageName = (String) args[1];
+            Account[] accounts;
+            if (shouldExposeStoredGoogleAccountsToGmail(
+                    BActivityThread.getAppPackageName(), accountType)) {
+                // Gmail builds its local account cache through this package-scoped lookup.
+                // The account is stored in this clone even if visibility has not propagated.
+                accounts = BAccountManager.get().getAccountsAsUser(accountType);
+                Slog.i(TAG, "gmail_account_lookup method=getAccountsByTypeForPackage userId="
+                        + BActivityThread.getUserId() + " count="
+                        + (accounts == null ? 0 : accounts.length));
+            } else {
+                accounts = BAccountManager.get().getAccountsByTypeForPackage(
+                        accountType, packageName);
+            }
             return accounts;
         }
     }
@@ -111,6 +129,45 @@ public class IAccountManagerProxy extends BinderInvocationStub {
         }
     }
 
+    @ProxyMethod("getAccounts")
+    public static class getAccounts extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String accountType = args != null && args.length > 0
+                    && args[0] instanceof String ? (String) args[0] : null;
+            String packageName = args != null && args.length > 1
+                    && args[1] instanceof String ? (String) args[1]
+                    : BActivityThread.getAppPackageName();
+            if (shouldExposeStoredGoogleAccountsToGmail(
+                    BActivityThread.getAppPackageName(), accountType)) {
+                return BAccountManager.get().getAccountsAsUser(accountType);
+            }
+            return BAccountManager.get().getAccountsByTypeForPackage(accountType, packageName);
+        }
+    }
+
+    @ProxyMethod("getAccountsByType")
+    public static class getAccountsByType extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            String accountType = (String) args[0];
+            Account[] accounts;
+            if (shouldExposeStoredGoogleAccountsToGmail(
+                    BActivityThread.getAppPackageName(), accountType)) {
+                accounts = BAccountManager.get().getAccountsAsUser(accountType);
+            } else {
+                accounts = BAccountManager.get().getAccountsByTypeForPackage(accountType,
+                        BActivityThread.getAppPackageName());
+            }
+            if ("com.google.android.gm".equals(BActivityThread.getAppPackageName())) {
+                Slog.i(TAG, "gmail_account_lookup method=getAccountsByType userId="
+                        + BActivityThread.getUserId() + " type=" + accountType + " count="
+                        + (accounts == null ? 0 : accounts.length));
+            }
+            return accounts == null ? new Account[0] : accounts;
+        }
+    }
+
     @ProxyMethod("getAccountsByFeatures")
     public static class getAccountsByFeatures extends MethodHook {
 
@@ -122,8 +179,9 @@ public class IAccountManagerProxy extends BinderInvocationStub {
                 // Gmail's virtual GMS authenticator does not advertise the mail
                 // feature reliably. Return visible Google accounts directly so the
                 // setup screen can continue with an account that was already saved.
-                Account[] accounts = BAccountManager.get().getAccountsByTypeForPackage(
-                        accountType, BActivityThread.getAppPackageName());
+                // Account visibility is finalized asynchronously by Play services during
+                // sign-in. Gmail can query this account before that visibility write lands.
+                Account[] accounts = BAccountManager.get().getAccountsAsUser(accountType);
                 Slog.i(TAG, "gmail_account_lookup method=getAccountsByFeatures userId="
                         + BActivityThread.getUserId() + " count="
                         + (accounts == null ? 0 : accounts.length));
@@ -141,6 +199,13 @@ public class IAccountManagerProxy extends BinderInvocationStub {
 
     @ProxyMethod("hasFeatures")
     public static class hasFeatures extends MethodHook {
+        public static boolean shouldTreatStoredGoogleAccountAsGmailFeatureMatch(
+                String callerPackage, String accountType, boolean hasStoredGoogleAccount) {
+            return hasStoredGoogleAccount
+                    && "com.google.android.gm".equals(callerPackage)
+                    && "com.google".equals(accountType);
+        }
+
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
             IAccountManagerResponse response = (IAccountManagerResponse) args[0];
@@ -150,37 +215,27 @@ public class IAccountManagerProxy extends BinderInvocationStub {
             if (requestedAccount == null) throw new IllegalArgumentException("account is null");
 
             if ("com.google.android.gm".equals(BActivityThread.getAppPackageName())
-                    && "com.google".equals(requestedAccount.type) && features != null) {
-                ArrayList<String> compatibleFeatures = new ArrayList<>();
-                for (String feature : features) {
-                    if (!"service_gmailrenameeligible".equals(feature)
-                            && !"service_mail".equals(feature)) {
-                        compatibleFeatures.add(feature);
-                    }
-                }
-                if (compatibleFeatures.size() != features.length) {
-                    features = compatibleFeatures.toArray(new String[0]);
-                    if (features.length == 0) {
-                        Account[] visibleAccounts = BAccountManager.get()
-                                .getAccountsByTypeForPackage(requestedAccount.type,
-                                        BActivityThread.getAppPackageName());
-                        boolean isVisible = false;
-                        if (visibleAccounts != null) {
-                            for (Account account : visibleAccounts) {
-                                if (requestedAccount.equals(account)) {
-                                    isVisible = true;
-                                    break;
-                                }
-                            }
-                        }
-                        Bundle featureResult = new Bundle();
-                        featureResult.putBoolean(AccountManager.KEY_BOOLEAN_RESULT, isVisible);
-                        Slog.i(TAG, "gmail_account_lookup method=hasFeatures userId="
-                                + BActivityThread.getUserId() + " visible=" + isVisible);
-                        response.onResult(featureResult);
-                        return 0;
-                    }
-                }
+                    && "com.google".equals(requestedAccount.type)) {
+                // The virtual Google authenticator does not consistently advertise Gmail's
+                // feature set. Gmail still needs to see an account it can already enumerate.
+                Account[] storedAccounts = BAccountManager.get()
+                        .getAccountsAsUser(requestedAccount.type);
+                // Account names can be canonicalized between the Gmail and GMS processes.
+                // The caller checks an account it just received from this virtual store, so
+                // the stored Google account type is the stable feature capability signal.
+                int storedAccountCount = storedAccounts == null ? 0 : storedAccounts.length;
+                boolean featureMatch = shouldTreatStoredGoogleAccountAsGmailFeatureMatch(
+                        BActivityThread.getAppPackageName(), requestedAccount.type,
+                        storedAccountCount > 0);
+                Bundle featureResult = new Bundle();
+                featureResult.putBoolean(AccountManager.KEY_BOOLEAN_RESULT, featureMatch);
+                Slog.i(TAG, "gmail_account_lookup method=hasFeatures userId="
+                        + BActivityThread.getUserId() + " featureCount="
+                        + (features == null ? 0 : features.length)
+                        + " storedCount=" + storedAccountCount
+                        + " matched=" + featureMatch);
+                response.onResult(featureResult);
+                return 0;
             }
 
             // Calling the host AccountManager here fails AppOps package checks because

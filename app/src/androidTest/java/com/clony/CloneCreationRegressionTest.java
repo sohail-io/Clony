@@ -34,7 +34,8 @@ public class CloneCreationRegressionTest {
         long modified = apk.lastModified();
         long length = apk.length();
         File marker = new File(BEnvironment.getAppDir(pkg), "clone-creation-regression-marker");
-        int userId = 1;
+        runtime.createUser(top.niunaijun.blackbox.core.GmsCore.GOOGLE_RUNTIME_USER_ID);
+        int userId = top.niunaijun.blackbox.core.GmsCore.GOOGLE_RUNTIME_USER_ID + 1;
         for (BUserInfo user : runtime.getUsers()) userId = Math.max(userId, user.id + 1);
         boolean created = false;
         try {
